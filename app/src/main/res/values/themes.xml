@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- 
+    This is the main app theme. 
+    For a Compose-only app, it acts as a placeholder for the splash screen.
+    -->
+    <style name="Theme.MotoGuardian" parent="Theme.MaterialComponents.DayNight.NoActionBar">
+        <item name="colorPrimary">@color/accent_primary</item>
+    </style>
+
+    <!-- 
+    This is the isolated "bridge" theme specifically for the Mappls library.
+    It provides the M2 attributes that the View-based Mappls UI needs.
+    -->
+    <style name="Theme.MotoGuardian.MapplsBridge" parent="Theme.MaterialComponents.DayNight.NoActionBar">
+        <item name="colorPrimary">@color/accent_primary</item>
+    </style>
+</resources>

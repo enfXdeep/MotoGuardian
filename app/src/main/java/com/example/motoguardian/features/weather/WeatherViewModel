@@ -1,0 +1,208 @@
+package com.example.motoguardian.features.weather
+
+import android.Manifest
+import android.app.Application
+import android.content.Context
+import android.content.pm.PackageManager
+import android.location.Geocoder
+import android.location.Location
+import android.util.Log
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.*
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import com.google.android.gms.location.LocationServices
+import com.google.android.gms.location.Priority
+import io.ktor.client.*
+import io.ktor.client.call.*
+import io.ktor.client.engine.cio.*
+import io.ktor.client.plugins.contentnegotiation.*
+import io.ktor.client.plugins.logging.*
+import io.ktor.client.request.*
+import io.ktor.serialization.kotlinx.json.*
+import java.util.Locale
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.tasks.await
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.SerialName
+import kotlin.math.roundToInt
+
+// --- FIXED DATA CLASSES ---
+
+@Serializable
+data class CurrentConditions(
+    @SerialName("temperature")
+    val temperature: TemperatureData? = null,
+
+    @SerialName("feelsLikeTemperature")
+    val feelsLike: TemperatureData? = null,
+
+    // FIX 1: Maps "wind" correctly
+    @SerialName("wind")
+    val wind: WindData? = null,
+
+    @SerialName("humidity")
+    val humidity: HumidityData? = null,
+
+    @SerialName("weatherCondition")
+    val condition: WeatherCondition? = null
+)
+
+@Serializable
+data class WeatherCondition(
+    @SerialName("description")
+    val description: ConditionDescription? = null
+)
+
+@Serializable
+data class ConditionDescription(
+    @SerialName("text")
+    val text: String? = null
+)
+
+@Serializable
+data class TemperatureData(
+    @SerialName("degrees")
+    val degrees: Double? = null
+)
+
+// FIX 2: "wind" contains "speed" which is an OBJECT, not a Double
+@Serializable
+data class WindData(
+    @SerialName("speed")
+    val speed: SpeedData? = null
+)
+
+// FIX 3: "speed" contains "value"
+@Serializable
+data class SpeedData(
+    @SerialName("value")
+    val value: Double? = null
+)
+
+@Serializable
+data class HumidityData(
+    @SerialName("percent")
+    val percent: Int? = null
+)
+
+// --- UI STATE MODEL ---
+data class WeatherData(
+    val temperature: String = "--",
+    val condition: String = "Loading...",
+    val conditionIcon: ImageVector = Icons.Default.Refresh,
+    val feelsLike: String = "--",
+    val rainChance: String = "--",
+    val windSpeed: String = "--",
+    val location: String = "Loading..."
+)
+
+class WeatherViewModel(application: Application) : AndroidViewModel(application) {
+
+    private val fusedLocationClient = LocationServices.getFusedLocationProviderClient(application)
+
+    // TODO: Secure this key!
+    private val apiKey = "AIzaSyD8ADFfZ9Fi8p7Px3pk2OoHPmnOf8_lHpU"
+
+    private val _weatherData = MutableStateFlow(WeatherData())
+    val weatherData: StateFlow<WeatherData> = _weatherData
+
+    private val client = HttpClient(CIO) {
+        install(ContentNegotiation) {
+            json(Json {
+                prettyPrint = true
+                isLenient = true
+                ignoreUnknownKeys = true
+            })
+        }
+        install(Logging) {
+            logger = Logger.DEFAULT
+            level = LogLevel.BODY
+        }
+    }
+
+    private fun getCityName(context: Context, location: Location): String {
+        return try {
+            val geocoder = Geocoder(context, Locale.getDefault())
+            val addresses = geocoder.getFromLocation(location.latitude, location.longitude, 1)
+            addresses?.firstOrNull()?.locality ?: "Current Location"
+        } catch (e: Exception) {
+            Log.e("WeatherViewModel", "Failed to get city name", e)
+            "Current Location"
+        }
+    }
+
+    fun fetchWeather(context: Context) {
+        viewModelScope.launch {
+            if (ContextCompat.checkSelfPermission(
+                    context,
+                    Manifest.permission.ACCESS_FINE_LOCATION
+                ) == PackageManager.PERMISSION_GRANTED
+            ) {
+                try {
+                    var location = fusedLocationClient.lastLocation.await()
+
+                    if (location == null) {
+                        location = fusedLocationClient.getCurrentLocation(
+                            Priority.PRIORITY_HIGH_ACCURACY,
+                            null
+                        ).await()
+                    }
+
+                    if (location != null) {
+                        val url = "https://weather.googleapis.com/v1/currentConditions:lookup?location.latitude=${location.latitude}&location.longitude=${location.longitude}&key=$apiKey"
+
+                        val response: CurrentConditions = client.get(url).body()
+
+                        val cityName = getCityName(getApplication(), location)
+                        val conditionText = response.condition?.description?.text ?: "Clear"
+
+                        // FIX 4: Access the nested wind value properly
+                        val windVal = response.wind?.speed?.value?.roundToInt()
+
+                        _weatherData.value = WeatherData(
+                            temperature = "${response.temperature?.degrees?.roundToInt() ?: "--"}°C",
+                            condition = conditionText,
+                            conditionIcon = mapWeatherIcon(conditionText),
+                            feelsLike = "${response.feelsLike?.degrees?.roundToInt() ?: "--"}°C",
+                            rainChance = "${response.humidity?.percent ?: 0}% (Hum)",
+                            windSpeed = "${windVal ?: "--"} km/h",
+                            location = "$cityName • $conditionText"
+                        )
+
+                    } else {
+                        _weatherData.value = _weatherData.value.copy(condition = "Location unavailable")
+                    }
+                } catch (e: Exception) {
+                    Log.e("WeatherViewModel", "Fetch failed: ${e.message}", e)
+                    _weatherData.value = _weatherData.value.copy(condition = "Error: Check Logs")
+                }
+            } else {
+                _weatherData.value = _weatherData.value.copy(condition = "Permission needed")
+            }
+        }
+    }
+
+    private fun mapWeatherIcon(condition: String): ImageVector {
+        val c = condition.lowercase()
+        return when {
+            c.contains("sunny") || c.contains("clear") -> Icons.Default.WbSunny
+            c.contains("cloudy") || c.contains("overcast") -> Icons.Default.Cloud
+            c.contains("rain") || c.contains("drizzle") -> Icons.Default.WaterDrop
+            c.contains("storm") || c.contains("thunder") -> Icons.Default.Thunderstorm
+            c.contains("haze") || c.contains("fog") || c.contains("mist") -> Icons.Default.FilterHdr
+            c.contains("snow") || c.contains("ice") -> Icons.Default.AcUnit
+            else -> Icons.Default.WbSunny
+        }
+    }
+
+    override fun onCleared() {
+        super.onCleared()
+        client.close()
+    }
+}
