@@ -13,17 +13,17 @@ plugins {
     alias(libs.plugins.google.ksp)
     alias(libs.plugins.kotlin.serialization)
     alias(libs.plugins.hilt.android)
-    alias(libs.plugins.kotlin.compose)   // Kotlin 2.x Compose compiler plugin
+    alias(libs.plugins.kotlin.compose)
 }
 
 android {
     namespace = "com.example.motoguardian"
-    compileSdk = 36
+    compileSdk = 35
 
     defaultConfig {
         applicationId = "com.example.motoguardian"
         minSdk = 24
-        targetSdk = 36
+        targetSdk = 35
         versionCode = 1
         versionName = "1.0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
@@ -53,7 +53,6 @@ android {
         compose = true
         buildConfig = true
     }
-    // Do NOT add composeOptions{} when using the Kotlin Compose plugin
 }
 
 dependencies {
@@ -93,7 +92,7 @@ dependencies {
     implementation(libs.ktor.client.core)
     implementation(libs.ktor.client.cio)
     implementation(libs.ktor.client.content.negotiation)
-    implementation("io.ktor:ktor-client-logging:2.3.12") // Added for debugging
+    implementation("io.ktor:ktor-client-logging:2.3.12")
     implementation(libs.ktor.serialization.kotlinx.json)
     
     implementation("com.squareup.retrofit2:retrofit:2.9.0")

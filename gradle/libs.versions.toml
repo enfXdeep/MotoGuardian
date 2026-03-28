@@ -1,31 +1,31 @@
 [versions]
 agp = "8.13.2"
 kotlin = "2.0.21"
-ksp = "2.0.21-1.0.27"
+ksp = "2.0.21-1.0.26"
 hilt = "2.51.1"
 ktor = "2.3.10"
 googlePlaces = "3.5.0"
 googleMaps = "18.2.0"
 
 # AndroidX / Compose stack
-coreKtx = "1.17.0"
-lifecycle = "2.9.3"
-activity = "1.10.1"
-composeBom = "2025.01.00"
+coreKtx = "1.15.0"
+lifecycle = "2.8.7"
+activity = "1.9.3"
+composeBom = "2024.11.00"
 
 # Room / Work / GPS
 room = "2.6.1"
-work = "2.9.0"
+work = "2.10.0"
 gmsLoc = "21.3.0"
 
 # KotlinX
-kotlinxCoroutines = "1.7.3"
-kotlinxSerializationJson = "1.6.3"
+kotlinxCoroutines = "1.9.0"
+kotlinxSerializationJson = "1.7.3"
 
 # Tests
 junit = "4.13.2"
-androidxJunit = "1.1.5"
-espresso = "3.5.1"
+androidxJunit = "1.2.1"
+espresso = "3.6.1"
 
 # Hilt navigation
 hiltNavigationCompose = "1.2.0"
@@ -52,7 +52,7 @@ androidx-core-ktx                = { group = "androidx.core", name = "core-ktx",
 androidx-lifecycle-runtime-ktx   = { group = "androidx.lifecycle", name = "lifecycle-runtime-ktx", version.ref = "lifecycle" }
 androidx-lifecycle-viewmodel-compose = { group = "androidx.lifecycle", name = "lifecycle-viewmodel-compose", version.ref = "lifecycle" }
 androidx-activity-compose        = { group = "androidx.activity", name = "activity-compose", version.ref = "activity" }
-androidx-navigation-compose      = { group = "androidx.navigation", name = "navigation-compose", version = "2.7.7" }
+androidx-navigation-compose      = { group = "androidx.navigation", name = "navigation-compose", version = "2.8.4" }
 
 # DataStore
 androidx-datastore-preferences   = { group = "androidx.datastore", name = "datastore-preferences", version = "1.1.1" }
@@ -100,7 +100,7 @@ androidx-espresso-core           = { group = "androidx.test.espresso", name = "e
 android-application = { id = "com.android.application", version.ref = "agp" }
 kotlin-android      = { id = "org.jetbrains.kotlin.android", version.ref = "kotlin" }
 kotlin-jvm          = { id = "org.jetbrains.kotlin.jvm", version.ref = "kotlin" }
+kotlin-compose      = { id = "org.jetbrains.kotlin.plugin.compose", version.ref = "kotlin" }
 google-ksp          = { id = "com.google.devtools.ksp", version.ref = "ksp" }
 hilt-android        = { id = "com.google.dagger.hilt.android", version.ref = "hilt" }
 kotlin-serialization = { id = "org.jetbrains.kotlin.plugin.serialization", version.ref = "kotlin" }
-kotlin-compose       = { id = "org.jetbrains.kotlin.plugin.compose", version.ref = "kotlin" }
