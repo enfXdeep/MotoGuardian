@@ -99,18 +99,12 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
     private val _backupRestoreStatus = MutableStateFlow<String?>(null)
     val backupRestoreStatus: StateFlow<String?> = _backupRestoreStatus.asStateFlow()
 
-    // --- NEW: DANGER ZONE WIPE ALL DATA ---
     fun wipeAllData() {
         viewModelScope.launch(Dispatchers.IO) {
             try {
-                // 1. Clear all Room Database tables (Fuel Logs, Expenses, Maintenance, etc.)
                 db.clearAllTables()
-
-                // 2. Clear all DataStore Preferences (Profile info, Bike details)
                 val dataStore = UserPreferences.getInstance(getApplication())
                 dataStore.edit { it.clear() }
-
-                // 3. Cancel any scheduled background workers (Backups, Reminders)
                 workManager.cancelAllWork()
 
                 withContext(Dispatchers.Main) {
@@ -129,9 +123,17 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
         viewModelScope.launch {
             try {
                 val flags = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
-                contentResolver.takePersistableUriPermission(uri, flags)
+                // FIX: Catch SecurityException specifically for Google Drive / Cloud providers
+                // Cloud providers often don't allow persistable permissions on created documents.
+                try {
+                    contentResolver.takePersistableUriPermission(uri, flags)
+                } catch (se: SecurityException) {
+                    Log.w("SettingsViewModel", "Cloud provider does not support persistable permissions. Auto-backup may be limited.", se)
+                }
+
                 emergencyContactRepository.saveBackupFileUri(uri.toString())
-                _backupRestoreStatus.value = "Backup location saved."
+                _backupRestoreStatus.value = "Backup location saved successfully."
+
                 if (autoBackupEnabled.value) {
                     updateAutoBackupSettings(true, autoBackupFrequency.value ?: AutoBackupFrequency.DAILY, true)
                 }
@@ -149,8 +151,12 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
                     val uri = Uri.parse(it)
                     val flags = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
                     val persistedUris = contentResolver.persistedUriPermissions
-                    if (persistedUris.any { pu -> pu.uri == uri && pu.isReadPermission && pu.isWritePermission }) {
-                        contentResolver.releasePersistableUriPermission(uri, flags)
+                    if (persistedUris.any { pu -> pu.uri == uri }) {
+                        try {
+                            contentResolver.releasePersistableUriPermission(uri, flags)
+                        } catch (se: SecurityException) {
+                            Log.w("SettingsViewModel", "Could not release permission (already revoked).", se)
+                        }
                     }
                 }
                 emergencyContactRepository.clearBackupFileUri()
@@ -158,14 +164,11 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
                 if (autoBackupEnabled.value) {
                     updateAutoBackupSettings(false, autoBackupFrequency.value ?: AutoBackupFrequency.DAILY, true)
                 }
-            } catch (e: SecurityException) {
-                Log.w("SettingsViewModel", "SecurityException clearing backup URI permissions", e)
-                emergencyContactRepository.clearBackupFileUri()
-                if (autoBackupEnabled.value) updateAutoBackupSettings(false, autoBackupFrequency.value ?: AutoBackupFrequency.DAILY, true)
-                _backupRestoreStatus.value = "Backup location cleared (permissions might have been revoked)."
             } catch (e: Exception) {
                 Log.e("SettingsViewModel", "Error clearing backup file URI", e)
-                _backupRestoreStatus.value = "Error clearing backup location: ${e.message}"
+                // Clear it from our datastore anyway so the user isn't stuck
+                emergencyContactRepository.clearBackupFileUri()
+                _backupRestoreStatus.value = "Backup location cleared from app."
             }
         }
     }
@@ -174,20 +177,20 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
         viewModelScope.launch(Dispatchers.IO) {
             val uriString = backupFileUriString.value
             if (uriString == null) {
-                _backupRestoreStatus.value = "Backup failed: No backup location set."
+                withContext(Dispatchers.Main) { _backupRestoreStatus.value = "Backup failed: No backup location set." }
                 return@launch
             }
             try {
                 val jsonString = backupManager.exportDataToJsonString()
                 getApplication<Application>().contentResolver.openOutputStream(Uri.parse(uriString), "w")?.use { outputStream ->
                     outputStream.bufferedWriter().use { it.write(jsonString) }
-                    _backupRestoreStatus.value = "Manual backup successful!"
+                    withContext(Dispatchers.Main) { _backupRestoreStatus.value = "Manual backup successful!" }
                 } ?: run {
-                    _backupRestoreStatus.value = "Manual backup failed: Could not open file location for writing."
+                    withContext(Dispatchers.Main) { _backupRestoreStatus.value = "Manual backup failed: Access denied to Google Drive folder. Please re-select the backup location." }
                 }
             } catch (e: Exception) {
                 Log.e("SettingsViewModel", "Error during manual backup data export or file write", e)
-                _backupRestoreStatus.value = "Manual backup failed: ${e.message}"
+                withContext(Dispatchers.Main) { _backupRestoreStatus.value = "Manual backup failed: Ensure your cloud drive is accessible." }
             }
         }
     }
@@ -197,14 +200,16 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
             try {
                 val jsonString = backupManager.readBackupFromFile(inputStream)
                 val success = backupManager.importDataFromJsonString(jsonString)
-                if (success) {
-                    _backupRestoreStatus.value = "Restore successful!"
-                } else {
-                    _backupRestoreStatus.value = "Restore failed. Check file format or content."
+                withContext(Dispatchers.Main) {
+                    if (success) {
+                        _backupRestoreStatus.value = "Restore successful!"
+                    } else {
+                        _backupRestoreStatus.value = "Restore failed. Check file format or content."
+                    }
                 }
             } catch (e: Exception) {
                 Log.e("SettingsViewModel", "Error during restore", e)
-                _backupRestoreStatus.value = "Restore failed: ${e.message}"
+                withContext(Dispatchers.Main) { _backupRestoreStatus.value = "Restore failed: ${e.message}" }
             }
         }
     }
@@ -222,15 +227,12 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
                     .build()
                 workManager.enqueueUniquePeriodicWork(AUTO_BACKUP_WORK_NAME, ExistingPeriodicWorkPolicy.REPLACE, autoBackupRequest)
                 if (!internalCall) _backupRestoreStatus.value = "Auto backup enabled ($frequency). Scheduled."
-                Log.d("SettingsViewModel", "Auto backup work scheduled: $frequency")
             } else {
                 workManager.cancelUniqueWork(AUTO_BACKUP_WORK_NAME)
                 if (backupFileUriString.value == null && enabled) {
-                    if (!internalCall) _backupRestoreStatus.value = "Auto backup enabled but requires a backup location to be set before it can be scheduled."
-                    Log.d("SettingsViewModel", "Auto backup enabled, but no URI. Work not scheduled.")
+                    if (!internalCall) _backupRestoreStatus.value = "Auto backup enabled but requires a backup location to be set."
                 } else {
                     if (!internalCall) _backupRestoreStatus.value = "Auto backup disabled. Schedule cancelled."
-                    Log.d("SettingsViewModel", "Auto backup disabled. Work cancelled.")
                 }
             }
         }
@@ -241,7 +243,7 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
             emergencyContactRepository.saveOdometerReminderSetting(enabled)
             if (enabled) {
                 val reminderRequest = PeriodicWorkRequestBuilder<OdometerReminderWorker>(1, TimeUnit.DAYS)
-                    .setConstraints(Constraints.Builder().build()) // No special constraints for this
+                    .setConstraints(Constraints.Builder().build())
                     .build()
                 workManager.enqueueUniquePeriodicWork(ODOMETER_REMINDER_WORK_NAME, ExistingPeriodicWorkPolicy.REPLACE, reminderRequest)
                 _backupRestoreStatus.value = "Daily odometer reminder enabled."

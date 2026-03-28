@@ -82,21 +82,28 @@ class DashboardViewModel(
         .map { logs -> GamificationEngine.calculate(logs) }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
 
-    val averageMileage: StateFlow<String> = mileageExpenseRepository.getAllFuelLogsStream()
-        .map { fuelLogs ->
-            val fullTankLogs = fuelLogs.filter { it.isFullTank }
-            if (fullTankLogs.size < 2) return@map "-- km/l"
+    val averageMileage: StateFlow<String> = db.fuelLogDao().getAllFuelLogsWithSession()
+        .map { logsWithSession ->
+            // Pull the True Learned Baseline from the AI Engine
+            val profile = com.example.motoguardian.features.mileageexpense.FuelIntelligenceManager
+                .AdvancedArchitecture
+                .analyze(logsWithSession, 0.0, 14.0)
+                .profile
 
-            val recentFullTankLog = fullTankLogs[0]
-            val previousFullTankLog = fullTankLogs[1]
+            val baseline = profile?.baselineMileage ?: 0f
 
-            val distance = recentFullTankLog.odometerReading - previousFullTankLog.odometerReading
-            val fuelUsed = recentFullTankLog.fuelAdded
-
-            if (fuelUsed <= 0) return@map "-- km/l"
-
-            val mileage = distance / fuelUsed
-            String.format(java.util.Locale.US, "%.1f km/l", mileage)
+            if (baseline > 0f) {
+                String.format(java.util.Locale.US, "%.1f km/l", baseline)
+            } else {
+                // Fallback to the latest log if the AI needs more data to learn
+                val fullTankLogs = logsWithSession.map { it.fuelLog }.filter { it.isFullTank }.sortedByDescending { it.date }
+                if (fullTankLogs.size >= 2 && fullTankLogs[0].fuelAdded > 0) {
+                    val dist = fullTankLogs[0].odometerReading - fullTankLogs[1].odometerReading
+                    String.format(java.util.Locale.US, "%.1f km/l", dist / fullTankLogs[0].fuelAdded)
+                } else {
+                    "-- km/l"
+                }
+            }
         }
         .stateIn(scope = viewModelScope, started = SharingStarted.WhileSubscribed(5000), initialValue = "-- km/l")
 

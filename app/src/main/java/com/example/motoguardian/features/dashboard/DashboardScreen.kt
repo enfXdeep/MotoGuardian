@@ -42,7 +42,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
-import androidx.compose.ui.platform.LocalLifecycleOwner
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
@@ -58,6 +58,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.NavController
 import com.example.motoguardian.core.database.entity.RideSession
 import com.example.motoguardian.core.gamification.GamificationEngine
+import com.example.motoguardian.core.health.HealthMonitoringEngine
 import com.example.motoguardian.core.ride.RideSessionManager
 import com.example.motoguardian.features.maintenance.MaintenanceViewModel
 import com.example.motoguardian.features.mileageexpense.AddLogDialog
@@ -101,7 +102,7 @@ fun DashboardScreen(
 
     val rideState by dashboardViewModel.rideState.collectAsState()
     val currentOdometer by maintenanceViewModel.latestOdometerValue.collectAsState()
-    val gamification by dashboardViewModel.gamificationState.collectAsState() // NEW
+    val gamification by dashboardViewModel.gamificationState.collectAsState()
 
     if (dialogType != null) {
         AddLogDialog(
@@ -177,7 +178,7 @@ fun DashboardScreen(
                     sosViewModel = sosViewModel,
                     dashboardViewModel = dashboardViewModel,
                     mileageExpenseViewModel = mileageExpenseViewModel,
-                    gamification = gamification, // Pass gamification
+                    gamification = gamification,
                     permissionsGranted = permissionsGranted,
                     onRequestPermissions = { permissionsLauncher.launch(requiredPermissions.toTypedArray()) },
                     snackbarHostState = snackbarHostState
@@ -315,7 +316,7 @@ fun DashboardContent(
     val upcomingTasks by maintenanceViewModel.dashboardPendingTasks.collectAsState()
     val averageMileage by dashboardViewModel.averageMileage.collectAsState()
     val totalDistance by dashboardViewModel.totalDistance.collectAsState()
-
+    val healthReport by dashboardViewModel.healthReportState.collectAsState()
     val ecoSavingsResult by mileageExpenseViewModel.ecoSavingsResult.collectAsState()
 
     LazyColumn(
@@ -333,6 +334,7 @@ fun DashboardContent(
             InteractiveHubCard(
                 upcomingTasksCount = upcomingTasks.size,
                 gamification = gamification,
+                healthReport = healthReport,
                 ecoSavingsResult = ecoSavingsResult,
                 navController = navController
             )
@@ -557,6 +559,7 @@ fun StartRideCard(
 fun InteractiveHubCard(
     upcomingTasksCount: Int,
     gamification: GamificationEngine.GamificationResult?,
+    healthReport: HealthMonitoringEngine.HealthReport?,
     ecoSavingsResult: FuelIntelligenceManager.EcoSavingsResult?,
     navController: NavController
 ) {
@@ -570,9 +573,7 @@ fun InteractiveHubCard(
     ) {
         Column {
             Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.05f))
+                modifier = Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.05f))
             ) {
                 HubTabItem("Health", Icons.Rounded.FavoriteBorder, selectedTab == 0, Modifier.weight(1f)) { selectedTab = 0 }
                 HubTabItem("Streak", Icons.Rounded.LocalFireDepartment, selectedTab == 1, Modifier.weight(1f)) { selectedTab = 1 }
@@ -583,9 +584,7 @@ fun InteractiveHubCard(
 
             AnimatedContent(
                 targetState = selectedTab,
-                transitionSpec = {
-                    fadeIn(animationSpec = tween(300)) togetherWith fadeOut(animationSpec = tween(300))
-                },
+                transitionSpec = { fadeIn(animationSpec = tween(300)) togetherWith fadeOut(animationSpec = tween(300)) },
                 label = "HubContent"
             ) { targetTab ->
                 Box(modifier = Modifier.fillMaxWidth().padding(20.dp).clickable {
@@ -595,8 +594,8 @@ fun InteractiveHubCard(
                     }
                 }) {
                     when (targetTab) {
-                        0 -> HealthHubContent(upcomingTasksCount, gamification)
-                        1 -> StreakHubContent(gamification) // Pass the full gamification object here
+                        0 -> HealthHubContent(upcomingTasksCount, healthReport)
+                        1 -> StreakHubContent(gamification)
                         2 -> WalletHubContent(ecoSavingsResult)
                     }
                 }
@@ -629,9 +628,9 @@ private fun HubTabItem(title: String, icon: ImageVector, isSelected: Boolean, mo
 }
 
 @Composable
-private fun HealthHubContent(upcomingTasksCount: Int, gamification: GamificationEngine.GamificationResult?) {
-    // If the rider has a bad streak (meaning currentStreak is 0, they broke it), lower health.
-    val healthScore = (100 - (upcomingTasksCount * 10)).coerceIn(0, 100)
+private fun HealthHubContent(upcomingTasksCount: Int, healthReport: HealthMonitoringEngine.HealthReport?) {
+    val healthScore = healthReport?.engineHealthScore ?: 100
+    val trajectory = healthReport?.engineTrajectory ?: "Stable"
 
     val (healthColor, statusText) = when {
         healthScore >= 90 -> Color(0xFF4ADE80) to "Peak Condition"
@@ -639,24 +638,53 @@ private fun HealthHubContent(upcomingTasksCount: Int, gamification: Gamification
         else -> AlertDestructive to "Requires Service"
     }
 
-    val issues = mutableListOf<String>()
-    if (upcomingTasksCount > 0) issues.add("$upcomingTasksCount tasks pending")
-    val subtitle = if (issues.isEmpty()) "All systems normal." else issues.joinToString(" • ")
-
-    Row(verticalAlignment = Alignment.CenterVertically) {
-        Box(contentAlignment = Alignment.Center, modifier = Modifier.size(64.dp)) {
-            CircularProgressIndicator(progress = { healthScore / 100f }, modifier = Modifier.fillMaxSize(), color = healthColor, strokeWidth = 5.dp, trackColor = healthColor.copy(alpha = 0.2f), strokeCap = StrokeCap.Round)
-            Text("$healthScore%", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurface)
+    Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
+        // Top Section: Score & Basic Status
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Box(contentAlignment = Alignment.Center, modifier = Modifier.size(64.dp)) {
+                CircularProgressIndicator(
+                    progress = { healthScore / 100f },
+                    modifier = Modifier.fillMaxSize(),
+                    color = healthColor,
+                    strokeWidth = 5.dp,
+                    trackColor = healthColor.copy(alpha = 0.2f),
+                    strokeCap = StrokeCap.Round
+                )
+                Text("$healthScore%", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurface)
+            }
+            Spacer(modifier = Modifier.width(16.dp))
+            Column {
+                Text(statusText, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = healthColor)
+                Text("Trend: $trajectory", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 4.dp))
+                if (upcomingTasksCount > 0) {
+                    Text("$upcomingTasksCount pending maintenance tasks", style = MaterialTheme.typography.labelSmall, color = AlertDestructive)
+                }
+            }
         }
-        Spacer(modifier = Modifier.width(16.dp))
-        Column {
-            Text(statusText, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = healthColor)
-            Text(subtitle, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 4.dp))
+
+        // Bottom Section: Intelligent Insights (Tyres & Seasons)
+        if (healthReport?.tyreHealthMessage != null || healthReport?.seasonalInsights != null) {
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+
+            if (healthReport.tyreHealthMessage != null) {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.Top) {
+                    Icon(Icons.Rounded.Warning, contentDescription = null, tint = Color(0xFFFFB74D), modifier = Modifier.size(16.dp))
+                    Text(healthReport.tyreHealthMessage, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
+
+            if (healthReport.seasonalInsights != null) {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.Top) {
+                    Icon(Icons.Rounded.Cloud, contentDescription = null, tint = AccentPrimary, modifier = Modifier.size(16.dp))
+                    Text(healthReport.seasonalInsights, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
+        } else if (healthScore == 100 && upcomingTasksCount == 0) {
+            Text("Log more full-tank fill-ups to unlock advanced tyre wear and seasonal health insights!", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
     }
 }
 
-// --- NEW GAMIFICATION UI ---
 @Composable
 private fun StreakHubContent(gamification: GamificationEngine.GamificationResult?) {
     if (gamification == null || gamification.baselineMileage == 0f) {

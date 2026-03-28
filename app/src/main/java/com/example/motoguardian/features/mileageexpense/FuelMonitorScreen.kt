@@ -15,9 +15,9 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -35,10 +35,8 @@ fun FuelMonitorScreen(
     onSettingsClick: () -> Unit,
     viewModel: MileageExpenseViewModel = viewModel()
 ) {
-    val fuelStats by viewModel.fuelStats.collectAsState()
-    val virtualGauge by viewModel.virtualGaugeState.collectAsState()
+    val dashboardState by viewModel.dashboardState.collectAsState()
     val recentLogs by viewModel.recentFuelLogs.collectAsState()
-    val smartInsights by viewModel.smartInsights.collectAsState()
     val tankCapacity by viewModel.currentTankCapacity.collectAsState()
 
     // Dialog States
@@ -55,7 +53,6 @@ fun FuelMonitorScreen(
 
     val scrollState = rememberScrollState()
 
-    // Handle Edit Dialog
     if (editingItem != null && editingItem is DisplayableLogItem.Fuel) {
         AddLogDialog(
             dialogType = DialogType.FUEL,
@@ -72,7 +69,6 @@ fun FuelMonitorScreen(
         )
     }
 
-    // Handle Add Dialog
     if (showAddDialog) {
         AddLogDialog(
             dialogType = DialogType.FUEL,
@@ -119,87 +115,45 @@ fun FuelMonitorScreen(
                 .verticalScroll(scrollState)
                 .background(MaterialTheme.colorScheme.background)
         ) {
-            FuelGaugeWidget(
-                rangeRemaining = virtualGauge.second.toInt(),
-                fuelRemainingLitres = virtualGauge.first,
-                tankCapacity = tankCapacity,
-                percentage = virtualGauge.third
-            )
-
-            Text(
-                text = "EFFICIENCY METRICS",
-                style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(start = 16.dp, bottom = 12.dp)
-            )
-
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp),
-                horizontalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                EfficiencyCard(
-                    title = "Last Fill-up",
-                    value = fuelStats.lastMileage,
-                    modifier = Modifier.weight(1f),
-                    showIcon = false
+            dashboardState?.let { state ->
+                // 1. Virtual Gauge
+                FuelGaugeWidget(
+                    rangeRemaining = state.gauge.rangeKm,
+                    fuelRemainingLitres = state.gauge.fuelRemainingLitres,
+                    tankCapacity = tankCapacity,
+                    percentage = state.gauge.percentage
                 )
 
-                EfficiencyCard(
-                    title = "7 Day Avg",
-                    value = fuelStats.avg7Day,
-                    trend = fuelStats.trend7Day,
-                    isTrendPositive = fuelStats.isTrendPositive,
-                    modifier = Modifier.weight(1f)
-                )
-            }
+                // 2. The Learning Profile Header
+                RiderLearningProfileSection(profile = state.profile)
 
-            Spacer(modifier = Modifier.height(12.dp))
+                Spacer(modifier = Modifier.height(16.dp))
 
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp),
-                horizontalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                EfficiencyCard(
-                    title = "15 Day Avg",
-                    value = fuelStats.avg15Day,
-                    modifier = Modifier.weight(1f),
-                    isSecondary = true
-                )
-                EfficiencyCard(
-                    title = "30 Day Avg",
-                    value = fuelStats.avg30Day,
-                    modifier = Modifier.weight(1f),
-                    isSecondary = true
-                )
-            }
+                // 3. Dynamic Insights (Priority sorted from Queue)
+                if (state.insights.isEmpty() && (state.profile?.totalTanks ?: 0) < 2) {
+                    GatheringDataPlaceholder()
+                } else {
+                    val summaryInsight = state.insights.find { it.severity == FuelIntelligenceManager.Severity.SUMMARY }
+                    val contextInsight = state.insights.find { it.title.endsWith("Ride") && it.severity == FuelIntelligenceManager.Severity.INFO }
+                    val remainingInsights = state.insights.filter { it != summaryInsight && it != contextInsight }
 
-            Spacer(modifier = Modifier.height(16.dp))
+                    if (summaryInsight != null) TankSummaryCard(insight = summaryInsight)
+                    if (contextInsight != null) TripContextInsightCard(insight = contextInsight)
 
-            val summaryInsight = smartInsights.find { it.severity == FuelIntelligenceManager.Severity.SUMMARY }
-            val contextInsight = smartInsights.find { it.title.endsWith("Ride") && it.severity == FuelIntelligenceManager.Severity.INFO }
-            val remainingInsights = smartInsights.filter { it != summaryInsight && it != contextInsight }
-
-            if (summaryInsight != null) {
-                TankSummaryCard(insight = summaryInsight)
-            }
-
-            if (contextInsight != null) {
-                TripContextInsightCard(insight = contextInsight)
-            }
-
-            remainingInsights.forEach { insight ->
-                when (insight.severity) {
-                    FuelIntelligenceManager.Severity.SUGGEST -> SuggestInsightCard(insight = insight)
-                    FuelIntelligenceManager.Severity.OBSERVE -> ObserveInsightCard(insight = insight)
-                    FuelIntelligenceManager.Severity.CELEBRATE -> CelebrateInsightCard(insight = insight)
-                    else -> GenericInsightCard(insight = insight)
+                    remainingInsights.forEach { insight ->
+                        when (insight.severity) {
+                            FuelIntelligenceManager.Severity.SUGGEST -> SuggestInsightCard(insight = insight)
+                            FuelIntelligenceManager.Severity.OBSERVE -> ObserveInsightCard(insight = insight)
+                            FuelIntelligenceManager.Severity.CELEBRATE -> CelebrateInsightCard(insight = insight)
+                            else -> GenericInsightCard(insight = insight)
+                        }
+                    }
                 }
+            } ?: Box(Modifier.fillMaxWidth().height(200.dp), contentAlignment = Alignment.Center) {
+                CircularProgressIndicator(color = AccentPrimary)
             }
 
+            // 4. Recent Logs Section
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -234,112 +188,54 @@ fun FuelMonitorScreen(
 }
 
 @Composable
-private fun FuelHeader(
-    onNavigateBack: () -> Unit,
-    onSettingsClick: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    Row(
-        modifier = modifier
-            .fillMaxWidth()
-            .background(MaterialTheme.colorScheme.background)
-            .statusBarsPadding()
-            .padding(16.dp),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Column {
-            Text(
-                text = "Smart Fuel Monitor",
-                style = MaterialTheme.typography.titleLarge.copy(
-                    brush = Brush.linearGradient(
-                        colors = listOf(AccentPrimary, Color(0xFFFFB74D))
-                    )
-                ),
-                fontWeight = FontWeight.Black
-            )
-        }
-        Box(
-            modifier = Modifier
-                .size(40.dp)
-                .background(MaterialTheme.colorScheme.surface, CircleShape)
-                .border(1.dp, MaterialTheme.colorScheme.outlineVariant, CircleShape)
-                .clickable { onNavigateBack() },
-            contentAlignment = Alignment.Center
+private fun RiderLearningProfileSection(profile: FuelIntelligenceManager.VehicleLearningProfile?) {
+    Column(modifier = Modifier.padding(horizontal = 16.dp)) {
+        Text("LEARNING PROFILE", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Spacer(modifier = Modifier.height(12.dp))
+
+        Card(
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+            shape = RoundedCornerShape(20.dp),
+            modifier = Modifier.fillMaxWidth()
         ) {
-            Icon(Icons.Rounded.Close, contentDescription = "Close", tint = MaterialTheme.colorScheme.onSurfaceVariant)
-        }
-    }
-}
+            Row(modifier = Modifier.padding(20.dp), verticalAlignment = Alignment.CenterVertically) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Learned Baseline", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text(
+                        text = profile?.let { "${String.format(Locale.US, "%.1f", it.baselineMileage)} km/l" } ?: "--",
+                        style = MaterialTheme.typography.headlineMedium,
+                        fontWeight = FontWeight.Black,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    Text("Avg Trip: ${profile?.let { String.format(Locale.US, "%.0f", it.averageTripDistance) } ?: "0"} km", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
 
-@Composable
-private fun EfficiencyCard(
-    title: String,
-    value: Float,
-    trend: Float? = null,
-    isTrendPositive: Boolean = true,
-    showIcon: Boolean = false,
-    isSecondary: Boolean = false,
-    modifier: Modifier = Modifier
-) {
-    Card(
-        colors = CardDefaults.cardColors(
-            containerColor = if (isSecondary) MaterialTheme.colorScheme.surface.copy(alpha = 0.6f) else MaterialTheme.colorScheme.surface
-        ),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-        shape = RoundedCornerShape(16.dp),
-        modifier = modifier.height(130.dp)
-    ) {
-        Box(modifier = Modifier.fillMaxSize().padding(16.dp)) {
-            if (showIcon) {
-                Icon(
-                    imageVector = Icons.Rounded.History,
-                    contentDescription = null,
-                    tint = Color(0xFF3B82F6),
-                    modifier = Modifier
-                        .align(Alignment.TopEnd)
-                        .alpha(0.1f)
-                        .size(48.dp)
-                )
-            }
-
-            Column(
-                modifier = Modifier.fillMaxSize(),
-                verticalArrangement = Arrangement.SpaceBetween
-            ) {
-                Text(text = title, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-
-                Column {
-                    Row(verticalAlignment = Alignment.Bottom) {
+                Box(contentAlignment = Alignment.Center, modifier = Modifier.size(64.dp)) {
+                    CircularProgressIndicator(
+                        progress = { profile?.confidenceScore ?: 0f },
+                        color = AccentPrimary,
+                        trackColor = AccentPrimary.copy(alpha = 0.2f),
+                        strokeWidth = 6.dp,
+                        strokeCap = StrokeCap.Round,
+                        modifier = Modifier.fillMaxSize() // Fix: Expanding the circle so text fits inside
+                    )
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.Center
+                    ) {
                         Text(
-                            text = String.format("%.1f", value),
-                            style = MaterialTheme.typography.headlineMedium,
-                            color = if (trend != null && trend > 0) Color(0xFF4ADE80) else MaterialTheme.colorScheme.onSurface
+                            text = "${((profile?.confidenceScore ?: 0f) * 100).toInt()}%",
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 16.sp,
+                            color = MaterialTheme.colorScheme.onSurface
                         )
                         Text(
-                            text = "km/L",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.padding(bottom = 6.dp, start = 4.dp)
+                            text = "CONF",
+                            fontSize = 9.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
-                    }
-
-                    if (trend != null && trend > 0) {
-                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 4.dp)) {
-                            Icon(
-                                imageVector = if (isTrendPositive) Icons.Rounded.TrendingUp else Icons.Rounded.TrendingDown,
-                                contentDescription = null,
-                                tint = Color(0xFF4ADE80),
-                                modifier = Modifier.size(14.dp)
-                            )
-                            Text(
-                                text = " ${String.format("%.0f", trend)}% vs Prev",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = Color(0xFF4ADE80)
-                            )
-                        }
-                    } else if (isSecondary) {
-                        Spacer(modifier = Modifier.height(18.dp))
                     }
                 }
             }
@@ -591,6 +487,61 @@ private fun GenericInsightCard(insight: FuelIntelligenceManager.SmartInsight) {
                     lineHeight = 20.sp
                 )
             }
+        }
+    }
+}
+
+@Composable
+private fun GatheringDataPlaceholder() {
+    Card(
+        modifier = Modifier.fillMaxWidth().padding(16.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.3f)),
+        shape = RoundedCornerShape(16.dp)
+    ) {
+        Column(modifier = Modifier.padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+            Icon(Icons.Rounded.AutoGraph, null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(48.dp))
+            Spacer(modifier = Modifier.height(16.dp))
+            Text("Gathering Data...", fontWeight = FontWeight.Bold)
+            Text("Log 2 more full tanks to unlock your Vehicle Learning Profile.", style = MaterialTheme.typography.bodySmall, textAlign = androidx.compose.ui.text.style.TextAlign.Center)
+        }
+    }
+}
+
+@Composable
+private fun FuelHeader(
+    onNavigateBack: () -> Unit,
+    onSettingsClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .background(MaterialTheme.colorScheme.background)
+            .statusBarsPadding()
+            .padding(16.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Column {
+            Text(
+                text = "Smart Fuel Monitor",
+                style = MaterialTheme.typography.titleLarge.copy(
+                    brush = Brush.linearGradient(
+                        colors = listOf(AccentPrimary, Color(0xFFFFB74D))
+                    )
+                ),
+                fontWeight = FontWeight.Black
+            )
+        }
+        Box(
+            modifier = Modifier
+                .size(40.dp)
+                .background(MaterialTheme.colorScheme.surface, CircleShape)
+                .border(1.dp, MaterialTheme.colorScheme.outlineVariant, CircleShape)
+                .clickable { onNavigateBack() },
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(Icons.Rounded.Close, contentDescription = "Close", tint = MaterialTheme.colorScheme.onSurfaceVariant)
         }
     }
 }

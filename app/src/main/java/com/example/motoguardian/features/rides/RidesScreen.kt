@@ -65,13 +65,14 @@ fun RidesScreen(
     weatherViewModel: WeatherViewModel,
     nearbyPlacesViewModel: NearbyPlacesViewModel,
     savedRidesViewModel: SavedRidesViewModel,
-    ridingBehaviorViewModel: RidingBehaviorViewModel = viewModel() // NEW
+    ridingBehaviorViewModel: RidingBehaviorViewModel = viewModel()
 ) {
     val weather by weatherViewModel.weatherData.collectAsState()
     val allRides by savedRidesViewModel.savedRides.collectAsState()
     val aqiData by weatherViewModel.aqiData.collectAsState()
-    val ridingProfile by ridingBehaviorViewModel.ridingProfile.collectAsState() // NEW
+    val ridingProfile by ridingBehaviorViewModel.ridingProfile.collectAsState()
 
+    // Optimization: Calculate today's start once and remember it
     val todayStart = remember {
         val cal = Calendar.getInstance()
         cal.set(Calendar.HOUR_OF_DAY, 0)
@@ -81,8 +82,18 @@ fun RidesScreen(
         cal.timeInMillis
     }
 
-    val upcomingRides = allRides.filter { it.rideDate >= todayStart }.sortedBy { it.rideDate }
-    val pastRides = allRides.filter { it.rideDate < todayStart }.sortedByDescending { it.rideDate }
+    // Optimization: Use derivedStateOf for heavy filtering/sorting logic
+    val upcomingRides by remember(allRides) {
+        derivedStateOf {
+            allRides.filter { it.rideDate >= todayStart }.sortedBy { it.rideDate }
+        }
+    }
+
+    val pastRides by remember(allRides) {
+        derivedStateOf {
+            allRides.filter { it.rideDate < todayStart }.sortedByDescending { it.rideDate }
+        }
+    }
 
     var showNearbyList by remember { mutableStateOf(false) }
     val context = LocalContext.current
@@ -173,25 +184,107 @@ fun RidesScreen(
                 }
             }
 
-            // --- NEW: RIDING BEHAVIOR INTELLIGENCE CARD ---
-            if (ridingProfile != null && ridingProfile!!.score > 0) {
-                item {
-                    RidingBehaviorSection(ridingProfile!!)
+            // --- RIDING BEHAVIOR INTELLIGENCE CARD ---
+            item {
+                ridingProfile?.let {
+                    RidingBehaviorSection(it)
                 }
             }
 
+            // --- PLANNED RIDES SECTION ---
             item {
-                PlannedRidesSection(upcomingRides, context, navController)
+                PlannedRidesHeader(upcomingRides.isNotEmpty()) {
+                    navController.navigate("saved_rides?type=planned")
+                }
             }
 
+            if (upcomingRides.isEmpty()) {
+                item { EmptyUpcomingPlaceholder() }
+            } else {
+                item {
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                        items(items = upcomingRides, key = { it.id }) { ride ->
+                            DashboardPlannedRideCard(ride) { launchSavedRoute(context, ride) }
+                        }
+                    }
+                }
+            }
+
+            // --- RIDE HISTORY SECTION ---
             item {
-                RideHistorySection(pastRides, navController)
+                RideHistoryHeader(pastRides.isNotEmpty()) {
+                    navController.navigate("saved_rides?type=history")
+                }
+            }
+
+            if (pastRides.isEmpty()) {
+                item { EmptyHistoryPlaceholder() }
+            } else {
+                // Optimization: Unrolling the history list into direct LazyColumn items for better recycling
+                items(items = pastRides.take(3), key = { it.id }) { ride ->
+                    HistoryItemRow(ride)
+                }
+            }
+
+            item { Spacer(Modifier.height(16.dp)) }
+        }
+    }
+}
+
+// --- REFACTORED SUB-COMPONENTS FOR PERFORMANCE ---
+
+@Composable
+private fun PlannedRidesHeader(hasItems: Boolean, onViewAll: () -> Unit) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text("Planned Rides", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onBackground)
+        if (hasItems) {
+            TextButton(onClick = onViewAll) {
+                Text("View All", color = Color(0xFFFFA500))
             }
         }
     }
 }
 
-// --- NEW UI ELEMENT: RIDER INTELLIGENCE SECTION ---
+@Composable
+private fun EmptyUpcomingPlaceholder() {
+    Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface), border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant), shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp)) {
+        Row(modifier = Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
+            Icon(Icons.Default.EventBusy, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+            Spacer(modifier = Modifier.width(12.dp))
+            Text("No upcoming rides.", color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+    }
+}
+
+@Composable
+private fun RideHistoryHeader(hasItems: Boolean, onViewAll: () -> Unit) {
+    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+        Text("Ride History", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onBackground)
+        if (hasItems) {
+            TextButton(onClick = onViewAll) {
+                Text("View All", color = Color(0xFFFFA500))
+            }
+        }
+    }
+}
+
+@Composable
+private fun EmptyHistoryPlaceholder() {
+    Text(
+        text = "Your completed rides will appear here.",
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 24.dp),
+        textAlign = TextAlign.Center,
+        style = MaterialTheme.typography.bodyMedium,
+        color = MaterialTheme.colorScheme.onSurfaceVariant
+    )
+}
+
 @Composable
 fun RidingBehaviorSection(profile: RidingBehaviorEngine.RidingProfile) {
     Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
@@ -290,10 +383,6 @@ fun RidingBehaviorSection(profile: RidingBehaviorEngine.RidingProfile) {
         }
     }
 }
-
-// --------------------------------------------------------------------------------------
-// REMAINDER OF EXISTING CODE (UNCHANGED)
-// --------------------------------------------------------------------------------------
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -398,7 +487,7 @@ private fun NearbyBottomSheetContent(
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                     modifier = Modifier.matchParentSize()
                 ) {
-                    items(placesList) { place ->
+                    items(items = placesList, key = { it.id }) { place ->
                         PlaceListItem(place, { onPlaceClick(place) })
                     }
                 }
@@ -465,45 +554,10 @@ fun SmartAqiCard(aqi: AqiUiModel) {
 }
 
 @Composable
-fun PlannedRidesSection(
-    rides: List<PlannedRide>,
-    context: Context,
-    navController: NavController
-) {
-    Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text("Planned Rides", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onBackground)
-            if (rides.isNotEmpty()) {
-                TextButton(onClick = { navController.navigate("saved_rides?type=planned") }) {
-                    Text("View All", color = Color(0xFFFFA500))
-                }
-            }
-        }
-
-        if (rides.isEmpty()) {
-            Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface), border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant), shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp)) {
-                Row(modifier = Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Icon(Icons.Default.EventBusy, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Spacer(modifier = Modifier.width(12.dp))
-                    Text("No upcoming rides.", color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-            }
-        } else {
-            LazyRow(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-                items(rides) { ride ->
-                    DashboardPlannedRideCard(ride) { launchSavedRoute(context, ride) }
-                }
-            }
-        }
-    }
-}
-
-@Composable
 fun DashboardPlannedRideCard(ride: PlannedRide, onClick: () -> Unit) {
+    // Optimization: Pre-calculating formatted date
+    val formattedDate = remember(ride.rideDate) { formatDateForCard(ride.rideDate) }
+
     Card(
         shape = RoundedCornerShape(16.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
@@ -520,7 +574,7 @@ fun DashboardPlannedRideCard(ride: PlannedRide, onClick: () -> Unit) {
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = formatDateForCard(ride.rideDate),
+                    text = formattedDate,
                     style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     fontWeight = FontWeight.SemiBold
@@ -619,36 +673,12 @@ fun DashboardPlannedRideCard(ride: PlannedRide, onClick: () -> Unit) {
 }
 
 @Composable
-fun RideHistorySection(rides: List<PlannedRide>, navController: NavController) {
-    Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
-        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-            Text("Ride History", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onBackground)
-            if (rides.isNotEmpty()) {
-                TextButton(onClick = { navController.navigate("saved_rides?type=history") }) {
-                    Text("View All", color = Color(0xFFFFA500))
-                }
-            }
-        }
-        if (rides.isEmpty()) {
-            Text(
-                text = "Your completed rides will appear here.",
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(vertical = 24.dp),
-                textAlign = TextAlign.Center,
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-        } else {
-            rides.take(3).forEach { ride ->
-                HistoryItemRow(ride)
-            }
-        }
-    }
-}
-
-@Composable
 fun HistoryItemRow(ride: PlannedRide) {
+    // Optimization: Remember formatters so they aren't re-instantiated on every scroll frame
+    val dayFormatter = remember { SimpleDateFormat("dd", Locale.US) }
+    val monthFormatter = remember { SimpleDateFormat("MMM", Locale.US) }
+    val rideDate = remember(ride.rideDate) { Date(ride.rideDate) }
+
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -664,13 +694,13 @@ fun HistoryItemRow(ride: PlannedRide) {
                 .padding(8.dp)
         ) {
             Text(
-                text = SimpleDateFormat("dd", Locale.US).format(Date(ride.rideDate)),
+                text = dayFormatter.format(rideDate),
                 color = MaterialTheme.colorScheme.onSurface,
                 fontWeight = FontWeight.Bold,
                 fontSize = 16.sp
             )
             Text(
-                text = SimpleDateFormat("MMM", Locale.US).format(Date(ride.rideDate)),
+                text = monthFormatter.format(rideDate),
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 fontSize = 12.sp
             )

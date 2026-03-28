@@ -14,7 +14,6 @@ import com.example.motoguardian.core.datastore.UserPreferences
 import com.example.motoguardian.core.repository.GlobalOdometerRepository
 import com.example.motoguardian.core.repository.RideSessionRepository
 import com.example.motoguardian.features.maintenance.MaintenanceRepository
-import com.example.motoguardian.features.mileageexpense.FuelIntelligenceManager.FuelStats
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
@@ -69,7 +68,6 @@ data class AnalyticsData(
     val categoryBreakdown: Map<ExpenseCategory, Double> = emptyMap()
 )
 
-// --- NEW: Month-over-Month Comparison Data ---
 data class MomComparisonData(
     val currentMonthTotal: Double = 0.0,
     val prevMonthTotal: Double = 0.0,
@@ -98,6 +96,10 @@ class MileageExpenseViewModel(application: Application) : AndroidViewModel(appli
 
     private val dataStore = UserPreferences.getInstance(application)
     private val KEY_TANK_CAPACITY = doublePreferencesKey("tank_capacity")
+
+    // --- Modern UI State ---
+    private val _dashboardState = MutableStateFlow<FuelIntelligenceManager.DashboardState?>(null)
+    val dashboardState: StateFlow<FuelIntelligenceManager.DashboardState?> = _dashboardState.asStateFlow()
 
     private val _timeFilter = MutableStateFlow(TimeFilter.THIS_MONTH)
     val timeFilter: StateFlow<TimeFilter> = _timeFilter.asStateFlow()
@@ -151,17 +153,8 @@ class MileageExpenseViewModel(application: Application) : AndroidViewModel(appli
         touched && state.category == ExpenseCategory.OTHER && state.description.isBlank()
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
 
-    private val _fuelStats = MutableStateFlow(FuelStats())
-    val fuelStats: StateFlow<FuelStats> = _fuelStats.asStateFlow()
-
-    private val _virtualGaugeState = MutableStateFlow(Triple(0.0, 0.0, 0f))
-    val virtualGaugeState: StateFlow<Triple<Double, Double, Float>> = _virtualGaugeState.asStateFlow()
-
     private val _recentFuelLogs = MutableStateFlow<List<FuelLog>>(emptyList())
     val recentFuelLogs: StateFlow<List<FuelLog>> = _recentFuelLogs.asStateFlow()
-
-    private val _smartInsights = MutableStateFlow<List<FuelIntelligenceManager.SmartInsight>>(emptyList())
-    val smartInsights: StateFlow<List<FuelIntelligenceManager.SmartInsight>> = _smartInsights.asStateFlow()
 
     private val _streakResult = MutableStateFlow<FuelIntelligenceManager.StreakResult?>(null)
     val streakResult: StateFlow<FuelIntelligenceManager.StreakResult?> = _streakResult.asStateFlow()
@@ -438,7 +431,6 @@ class MileageExpenseViewModel(application: Application) : AndroidViewModel(appli
         initialValue = AnalyticsData()
     )
 
-    // --- NEW: Flow for Month-over-Month Comparison Data ---
     val momComparisonData: StateFlow<MomComparisonData> = combine(allFuelLogs, allExpenseEntries) { fuelLogs, expenseEntries ->
         val calendar = Calendar.getInstance()
         val currentMonth = calendar.get(Calendar.MONTH)
@@ -523,39 +515,19 @@ class MileageExpenseViewModel(application: Application) : AndroidViewModel(appli
                 _recentFuelLogs.value = sortedLogs.take(10)
 
                 if (logsWithSession.isNotEmpty()) {
-                    val stats = FuelIntelligenceManager.calculateDashboardStats(logs)
-                    _fuelStats.value = stats
-
-                    val overdueTasks = emptyList<String>()
-                    val recentTasks = emptyList<String>()
-
-                    _streakResult.value = FuelIntelligenceManager.AdvancedArchitecture.getStreakData(logsWithSession)
-                    _ecoSavingsResult.value = FuelIntelligenceManager.AdvancedArchitecture.getEcoSavingsData(logsWithSession)
-
-                    _smartInsights.value = FuelIntelligenceManager.AdvancedArchitecture.generateInsights(
-                        logsWithSession = logsWithSession,
-                        overdueMaintenance = overdueTasks,
-                        recentMaintenance = recentTasks
-                    )
-
                     val lastLog = logs.maxByOrNull { it.date }
                     val logOdo = lastLog?.odometerReading ?: 0.0
                     val currentOdo = max(logOdo, maintenanceOdo.toDouble())
 
-                    val avgMileage = if (stats.avg30Day > 0) stats.avg30Day else if (stats.lastMileage > 0) stats.lastMileage else 40f
-
-                    val gaugeData = FuelIntelligenceManager.calculateVirtualGauge(
+                    val state = FuelIntelligenceManager.AdvancedArchitecture.analyze(
+                        logsWithSession = logsWithSession,
                         currentOdo = currentOdo,
-                        tankCapacity = capacity,
-                        allLogs = logs,
-                        avgMileage = avgMileage
+                        tankCapacity = capacity
                     )
 
-                    _virtualGaugeState.value = Triple(
-                        gaugeData.first,
-                        gaugeData.second,
-                        gaugeData.third.toFloat()
-                    )
+                    _streakResult.value = FuelIntelligenceManager.AdvancedArchitecture.getStreakData(logsWithSession)
+                    _ecoSavingsResult.value = FuelIntelligenceManager.AdvancedArchitecture.getEcoSavingsData(logsWithSession)
+                    _dashboardState.value = state
                 }
             }
         }
