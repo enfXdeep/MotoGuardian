@@ -39,6 +39,9 @@ class EmergencyContactRepository(private val context: Context) {
         val CRASH_DETECTION_TIMER_SECONDS = intPreferencesKey("crash_detection_timer_seconds")
         val AUTO_END_RIDE_ENABLED_KEY = booleanPreferencesKey("auto_end_ride_enabled")
         val AUTO_END_RIDE_TIMEOUT_KEY = intPreferencesKey("auto_end_ride_timeout")
+        // ── New: crash detection sensitivity ─────────────────────────────────
+        // 1 = Low (only severe crashes), 2 = Medium (default), 3 = High (sensitive)
+        val CRASH_SENSITIVITY_KEY = intPreferencesKey("crash_sensitivity")
     }
 
     fun getEmergencyContacts(): Flow<Set<String>> {
@@ -89,7 +92,9 @@ class EmergencyContactRepository(private val context: Context) {
     }
 
     fun getAutoBackupFrequency(): Flow<String?> {
-        return context.appSettingsDataStore.data.map { it[AUTO_BACKUP_FREQUENCY_KEY] ?: AutoBackupFrequency.DAILY }
+        return context.appSettingsDataStore.data.map {
+            it[AUTO_BACKUP_FREQUENCY_KEY] ?: AutoBackupFrequency.DAILY
+        }
     }
 
     suspend fun saveOdometerReminderSetting(enabled: Boolean) {
@@ -100,7 +105,7 @@ class EmergencyContactRepository(private val context: Context) {
 
     fun getOdometerReminderEnabled(): Flow<Boolean> {
         return context.appSettingsDataStore.data.map { preferences ->
-            preferences[ODOMETER_REMINDER_ENABLED_KEY] ?: true // Default to true
+            preferences[ODOMETER_REMINDER_ENABLED_KEY] ?: true
         }
     }
 
@@ -116,7 +121,6 @@ class EmergencyContactRepository(private val context: Context) {
 
     fun getCrashDetectionTimer(): Flow<Int> {
         return context.appSettingsDataStore.data.map { preferences ->
-            // Default to 120 seconds (2 minutes) if not set
             preferences[CRASH_DETECTION_TIMER_SECONDS] ?: 120
         }
     }
@@ -139,7 +143,23 @@ class EmergencyContactRepository(private val context: Context) {
     }
 
     fun getAutoEndRideTimeout(): Flow<Int> {
-        return context.appSettingsDataStore.data.map { it[AUTO_END_RIDE_TIMEOUT_KEY] ?: 15 } // Default to 15 minutes
+        return context.appSettingsDataStore.data.map { it[AUTO_END_RIDE_TIMEOUT_KEY] ?: 15 }
+    }
+
+    // ── Crash detection sensitivity ───────────────────────────────────────────
+    // 1 = Low  → only severe crashes trigger (high threshold)
+    // 2 = Medium → balanced default
+    // 3 = High → catches lighter crashes (low threshold)
+    fun getCrashSensitivity(): Flow<Int> {
+        return context.appSettingsDataStore.data.map {
+            it[CRASH_SENSITIVITY_KEY] ?: 2
+        }
+    }
+
+    suspend fun setCrashSensitivity(level: Int) {
+        context.appSettingsDataStore.edit {
+            it[CRASH_SENSITIVITY_KEY] = level.coerceIn(1, 3)
+        }
     }
 
     suspend fun getSettingsSnapshot(): SerializableAppSettings {
@@ -159,9 +179,11 @@ class EmergencyContactRepository(private val context: Context) {
     suspend fun restoreSettings(settings: SerializableAppSettings) {
         context.appSettingsDataStore.edit { prefs ->
             prefs[EMERGENCY_CONTACTS_KEY] = settings.emergencyContacts
-            settings.backupFileUri?.let { prefs[BACKUP_FILE_URI_KEY] = it } ?: prefs.remove(BACKUP_FILE_URI_KEY)
+            settings.backupFileUri?.let { prefs[BACKUP_FILE_URI_KEY] = it }
+                ?: prefs.remove(BACKUP_FILE_URI_KEY)
             prefs[AUTO_BACKUP_ENABLED_KEY] = settings.autoBackupEnabled
-            settings.autoBackupFrequency?.let { prefs[AUTO_BACKUP_FREQUENCY_KEY] = it } ?: prefs.remove(AUTO_BACKUP_FREQUENCY_KEY)
+            settings.autoBackupFrequency?.let { prefs[AUTO_BACKUP_FREQUENCY_KEY] = it }
+                ?: prefs.remove(AUTO_BACKUP_FREQUENCY_KEY)
             prefs[ODOMETER_REMINDER_ENABLED_KEY] = settings.odometerReminderEnabled
             prefs[FALL_DETECTION_ENABLED_KEY] = settings.fallDetectionEnabled
             prefs[AUTO_END_RIDE_ENABLED_KEY] = settings.autoEndRideEnabled

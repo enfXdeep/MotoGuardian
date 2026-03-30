@@ -3,7 +3,6 @@ package com.example.motoguardian.core.services
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.Service
-import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.os.Build
@@ -16,18 +15,26 @@ import com.example.motoguardian.core.datastore.EmergencyContactRepository
 import com.example.motoguardian.core.location.LocationProvider
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 class SosForegroundService : Service() {
 
     private lateinit var locationProvider: LocationProvider
     private lateinit var emergencyContactRepository: EmergencyContactRepository
 
+    // Speed passed in via intent extra from SosViewModel
+    private var lastKnownSpeedKmh: Float = 0f
+
     companion object {
         private const val NOTIFICATION_ID = 2
         private const val CHANNEL_ID = "SosForegroundServiceChannel"
         private const val TAG = "SosForegroundService"
+        const val EXTRA_SPEED_KMH = "speed_kmh"
     }
 
     override fun onCreate() {
@@ -38,21 +45,27 @@ class SosForegroundService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        lastKnownSpeedKmh = intent?.getFloatExtra(EXTRA_SPEED_KMH, 0f) ?: 0f
+
         val notification = NotificationCompat.Builder(this, CHANNEL_ID)
             .setContentTitle("MotoGuardian SOS")
             .setContentText("Sending SOS alerts...")
-            .setSmallIcon(R.drawable.ic_launcher_foreground) // Replace with your app icon
+            .setSmallIcon(R.drawable.ic_launcher_foreground)
             .build()
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION or ServiceInfo.FOREGROUND_SERVICE_TYPE_REMOTE_MESSAGING)
+            startForeground(
+                NOTIFICATION_ID,
+                notification,
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION or
+                        ServiceInfo.FOREGROUND_SERVICE_TYPE_REMOTE_MESSAGING
+            )
         } else {
             startForeground(NOTIFICATION_ID, notification)
         }
 
-        Log.d(TAG, "SOS Service started in foreground.")
+        Log.d(TAG, "SOS Service started. Speed at incident: $lastKnownSpeedKmh km/h")
 
-        // Perform the SMS sending task in a background thread
         CoroutineScope(Dispatchers.IO).launch {
             triggerSosAction()
         }
@@ -66,8 +79,7 @@ class SosForegroundService : Service() {
             val contacts = emergencyContactRepository.getEmergencyContacts().first()
 
             if (contacts.isEmpty()) {
-                Log.w(TAG, "SOS Action: No emergency contacts found. Cannot send SMS.")
-                // Optionally, you can update the notification to show an error
+                Log.w(TAG, "No emergency contacts found. Cannot send SMS.")
                 stopSelf()
                 return@launch
             }
@@ -75,27 +87,37 @@ class SosForegroundService : Service() {
             locationProvider.getCurrentLocation(
                 onSuccess = { location ->
                     CoroutineScope(Dispatchers.IO).launch {
-                        sendSmsToContacts(contacts, "SOS! MotoGuardian alert.", true, location.latitude, location.longitude)
+                        sendSmsToContacts(
+                            contacts = contacts,
+                            locationAvailable = true,
+                            latitude = location.latitude,
+                            longitude = location.longitude,
+                            speedKmh = lastKnownSpeedKmh
+                        )
                         stopSelf()
                     }
                 },
                 onFailure = { exception ->
-                    Log.e(TAG, "SOS Action: Failed to get location - ${exception.message}. Sending SMS without location.")
+                    Log.e(TAG, "Failed to get location: ${exception.message}. Sending without location.")
                     CoroutineScope(Dispatchers.IO).launch {
-                        sendSmsToContacts(contacts, "SOS! MotoGuardian alert.", false)
+                        sendSmsToContacts(
+                            contacts = contacts,
+                            locationAvailable = false,
+                            speedKmh = lastKnownSpeedKmh
+                        )
                         stopSelf()
                     }
                 }
             )
         }
     }
-    
+
     private suspend fun sendSmsToContacts(
         contacts: Set<String>,
-        baseMessage: String,
         locationAvailable: Boolean,
         latitude: Double? = null,
-        longitude: Double? = null
+        longitude: Double? = null,
+        speedKmh: Float = 0f
     ) {
         val smsManager = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             getSystemService(SmsManager::class.java)
@@ -104,18 +126,47 @@ class SosForegroundService : Service() {
             SmsManager.getDefault()
         }
 
-        val fullMessage = if (locationAvailable && latitude != null && longitude != null) {
-            "$baseMessage Location: https://maps.google.com/?q=$latitude,$longitude"
+        // Build a human-readable, informative message
+        val timeString = SimpleDateFormat("hh:mm a, dd MMM yyyy", Locale.getDefault())
+            .format(Date())
+
+        val speedInfo = if (speedKmh > 0f) {
+            "Speed at time of incident: ${speedKmh.toInt()} km/h\n"
         } else {
-            "$baseMessage Location unavailable."
+            ""
         }
 
+        val locationInfo = if (locationAvailable && latitude != null && longitude != null) {
+            "Last known location:\nhttps://maps.google.com/?q=$latitude,$longitude"
+        } else {
+            "Location unavailable."
+        }
+
+        val fullMessage = "EMERGENCY: Your contact may have been in a motorcycle accident.\n" +
+                "Time: $timeString\n" +
+                speedInfo +
+                locationInfo + "\n" +
+                "This alert was sent automatically by MotoGuardian. " +
+                "If this is a false alarm, they will contact you shortly."
+
         contacts.forEach { contact ->
-            try {
-                smsManager.sendTextMessage(contact, null, fullMessage, null, null)
-                Log.i(TAG, "SMS sent successfully to $contact: \"$fullMessage\"")
-            } catch (e: Exception) {
-                Log.e(TAG, "Failed to send SMS to $contact: ${e.message}", e)
+            var attempts = 0
+            var sent = false
+
+            while (attempts < 3 && !sent) {
+                try {
+                    smsManager.sendTextMessage(contact, null, fullMessage, null, null)
+                    Log.i(TAG, "SMS sent to $contact on attempt ${attempts + 1}")
+                    sent = true
+                } catch (e: Exception) {
+                    attempts++
+                    Log.e(TAG, "SMS attempt $attempts failed for $contact: ${e.message}")
+                    if (attempts < 3) delay(5000L)
+                }
+            }
+
+            if (!sent) {
+                Log.e(TAG, "All 3 SMS attempts failed for $contact")
             }
         }
     }
@@ -132,9 +183,7 @@ class SosForegroundService : Service() {
         }
     }
 
-    override fun onBind(intent: Intent?): IBinder? {
-        return null // We don't provide binding, so return null
-    }
+    override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onDestroy() {
         super.onDestroy()

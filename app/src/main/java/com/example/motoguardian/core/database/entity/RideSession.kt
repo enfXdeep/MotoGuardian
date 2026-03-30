@@ -21,7 +21,7 @@ data class RideSession(
     val durationMinutes: Float,
 
     @ColumnInfo(name = "distance_km")
-    val distanceKm: Float = 0f,     // NEW: Tracks the total GPS or Manual distance
+    val distanceKm: Float = 0f,             // <-- ADDED
 
     @ColumnInfo(name = "avg_speed_kmh")
     val avgSpeedKmh: Float,
@@ -33,17 +33,20 @@ data class RideSession(
     val speedVariance: Float,
 
     @ColumnInfo(name = "traffic_ratio")
-    val trafficRatio: Float,
+    val trafficRatio: Float,        // % time speed was 1-15 kmh (crawling)
 
     @ColumnInfo(name = "idle_ratio")
-    val idleRatio: Float,
+    val idleRatio: Float,           // % time speed was < 1 kmh (stopped)
 
     @ColumnInfo(name = "trip_profile")
-    val tripProfile: String,
+    val tripProfile: String,        // TripProfile enum stored as String
 
     @ColumnInfo(name = "harsh_acceleration_count")
-    val harshAccelerationCount: Int = 0,
+    val harshAccelerationCount: Int = 0,    // <-- ADDED
+
+    @ColumnInfo(name = "is_saved")
+    val isSaved: Boolean = true,            // <-- ADDED
 
     @ColumnInfo(name = "samples_json")
-    val samplesJson: String
+    val samplesJson: String         // List<SpeedSample> serialized via Gson
 )

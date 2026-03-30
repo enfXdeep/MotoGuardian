@@ -15,10 +15,13 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material.icons.rounded.AccessTime
+import androidx.compose.material.icons.rounded.LocationCity
 import androidx.compose.material.icons.rounded.Map
 import androidx.compose.material.icons.rounded.Masks
+import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material.icons.rounded.Warning
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -38,10 +41,12 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.NavController
 import com.example.motoguardian.core.database.entity.PlannedRide
+import com.example.motoguardian.core.database.entity.RideSession
 import com.example.motoguardian.core.ride.RidingBehaviorEngine
 import com.example.motoguardian.features.weather.WeatherData
 import com.example.motoguardian.features.weather.WeatherViewModel
 import com.example.motoguardian.navigation.Screen
+import com.example.motoguardian.ui.theme.AccentPrimary
 import com.google.gson.Gson
 import com.google.gson.reflect.TypeToken
 import java.net.URLEncoder
@@ -70,9 +75,10 @@ fun RidesScreen(
     val weather by weatherViewModel.weatherData.collectAsState()
     val allRides by savedRidesViewModel.savedRides.collectAsState()
     val aqiData by weatherViewModel.aqiData.collectAsState()
-    val ridingProfile by ridingBehaviorViewModel.ridingProfile.collectAsState()
 
-    // Optimization: Calculate today's start once and remember it
+    val ridingProfile by ridingBehaviorViewModel.ridingProfile.collectAsState()
+    val completedSessions by ridingBehaviorViewModel.rideSessions.collectAsState()
+
     val todayStart = remember {
         val cal = Calendar.getInstance()
         cal.set(Calendar.HOUR_OF_DAY, 0)
@@ -82,16 +88,9 @@ fun RidesScreen(
         cal.timeInMillis
     }
 
-    // Optimization: Use derivedStateOf for heavy filtering/sorting logic
     val upcomingRides by remember(allRides) {
         derivedStateOf {
             allRides.filter { it.rideDate >= todayStart }.sortedBy { it.rideDate }
-        }
-    }
-
-    val pastRides by remember(allRides) {
-        derivedStateOf {
-            allRides.filter { it.rideDate < todayStart }.sortedByDescending { it.rideDate }
         }
     }
 
@@ -184,14 +183,12 @@ fun RidesScreen(
                 }
             }
 
-            // --- RIDING BEHAVIOR INTELLIGENCE CARD ---
             item {
                 ridingProfile?.let {
                     RidingBehaviorSection(it)
                 }
             }
 
-            // --- PLANNED RIDES SECTION ---
             item {
                 PlannedRidesHeader(upcomingRides.isNotEmpty()) {
                     navController.navigate("saved_rides?type=planned")
@@ -210,19 +207,17 @@ fun RidesScreen(
                 }
             }
 
-            // --- RIDE HISTORY SECTION ---
             item {
-                RideHistoryHeader(pastRides.isNotEmpty()) {
+                RideHistoryHeader(completedSessions.isNotEmpty()) {
                     navController.navigate("saved_rides?type=history")
                 }
             }
 
-            if (pastRides.isEmpty()) {
+            if (completedSessions.isEmpty()) {
                 item { EmptyHistoryPlaceholder() }
             } else {
-                // Optimization: Unrolling the history list into direct LazyColumn items for better recycling
-                items(items = pastRides.take(3), key = { it.id }) { ride ->
-                    HistoryItemRow(ride)
+                items(items = completedSessions.take(3), key = { it.id }) { session ->
+                    CompletedRideSessionRow(session)
                 }
             }
 
@@ -231,7 +226,75 @@ fun RidesScreen(
     }
 }
 
-// --- REFACTORED SUB-COMPONENTS FOR PERFORMANCE ---
+@Composable
+fun CompletedRideSessionRow(session: RideSession) {
+    val dateFormatter = remember { SimpleDateFormat("dd MMM, hh:mm a", Locale.US) }
+    val dateStr = remember(session.startTime) { dateFormatter.format(Date(session.startTime)) }
+
+    val profileName = session.tripProfile.lowercase().replace("_", " ").replaceFirstChar { it.uppercase() }
+    val icon = when {
+        session.tripProfile.contains("HIGHWAY", ignoreCase = true) -> Icons.Rounded.Speed
+        session.tripProfile.contains("CITY", ignoreCase = true) -> Icons.Rounded.LocationCity
+        else -> Icons.Rounded.Map
+    }
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(MaterialTheme.colorScheme.surface, RoundedCornerShape(12.dp))
+            .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(12.dp))
+            .padding(16.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            modifier = Modifier
+                .background(MaterialTheme.colorScheme.surfaceVariant, RoundedCornerShape(8.dp))
+                .padding(8.dp)
+        ) {
+            Icon(icon, null, tint = AccentPrimary, modifier = Modifier.size(24.dp))
+        }
+
+        Spacer(modifier = Modifier.width(16.dp))
+
+        Column(modifier = Modifier.weight(1f)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    text = "${String.format(Locale.US, "%.1f", session.distanceKm)} km Ride",
+                    color = MaterialTheme.colorScheme.onSurface,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 16.sp
+                )
+                if (!session.isSaved) {
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Surface(color = MaterialTheme.colorScheme.surfaceVariant, shape = RoundedCornerShape(4.dp)) {
+                        Text("Unsaved", fontSize = 10.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp))
+                    }
+                }
+            }
+            Text(
+                text = "$dateStr • $profileName",
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                fontSize = 12.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+
+        Column(horizontalAlignment = Alignment.End) {
+            Text(
+                text = "${session.durationMinutes.toInt()} min",
+                color = MaterialTheme.colorScheme.onSurface,
+                fontWeight = FontWeight.Bold
+            )
+            Text(
+                text = "${session.avgSpeedKmh.toInt()} km/h avg",
+                color = Color(0xFF4CAF50),
+                fontSize = 12.sp
+            )
+        }
+    }
+}
 
 @Composable
 private fun PlannedRidesHeader(hasItems: Boolean, onViewAll: () -> Unit) {
@@ -243,7 +306,7 @@ private fun PlannedRidesHeader(hasItems: Boolean, onViewAll: () -> Unit) {
         Text("Planned Rides", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onBackground)
         if (hasItems) {
             TextButton(onClick = onViewAll) {
-                Text("View All", color = Color(0xFFFFA500))
+                Text("View All", color = AccentPrimary)
             }
         }
     }
@@ -266,7 +329,7 @@ private fun RideHistoryHeader(hasItems: Boolean, onViewAll: () -> Unit) {
         Text("Ride History", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onBackground)
         if (hasItems) {
             TextButton(onClick = onViewAll) {
-                Text("View All", color = Color(0xFFFFA500))
+                Text("View All", color = AccentPrimary)
             }
         }
     }
@@ -308,7 +371,7 @@ fun RidingBehaviorSection(profile: RidingBehaviorEngine.RidingProfile) {
                     CircularProgressIndicator(
                         progress = { profile.score / 100f },
                         modifier = Modifier.size(70.dp),
-                        color = Color(0xFFFFA500),
+                        color = AccentPrimary,
                         strokeWidth = 6.dp,
                         strokeCap = StrokeCap.Round
                     )
@@ -333,7 +396,7 @@ fun RidingBehaviorSection(profile: RidingBehaviorEngine.RidingProfile) {
                             text = profile.label,
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.Bold,
-                            color = Color(0xFFFFA500)
+                            color = AccentPrimary
                         )
                         if (profile.scoreTrend != 0) {
                             val trendStr = if (profile.scoreTrend > 0) "↑ +${profile.scoreTrend}" else "↓ ${profile.scoreTrend}"
@@ -425,7 +488,7 @@ private fun NearbyBottomSheetContent(
                             label = { Text(brand) },
                             colors = FilterChipDefaults.filterChipColors(
                                 containerColor = MaterialTheme.colorScheme.surfaceVariant,
-                                selectedContainerColor = Color(0xFFFFA500),
+                                selectedContainerColor = AccentPrimary,
                                 labelColor = MaterialTheme.colorScheme.onSurfaceVariant,
                                 selectedLabelColor = Color.Black
                             ),
@@ -440,7 +503,7 @@ private fun NearbyBottomSheetContent(
 
         Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
             if (isLoading) {
-                CircularProgressIndicator(color = Color(0xFFFFA500))
+                CircularProgressIndicator(color = AccentPrimary)
             } else if (errorMessage != null) {
                 Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.padding(24.dp)) {
                     Icon(
@@ -555,7 +618,6 @@ fun SmartAqiCard(aqi: AqiUiModel) {
 
 @Composable
 fun DashboardPlannedRideCard(ride: PlannedRide, onClick: () -> Unit) {
-    // Optimization: Pre-calculating formatted date
     val formattedDate = remember(ride.rideDate) { formatDateForCard(ride.rideDate) }
 
     Card(
@@ -648,7 +710,7 @@ fun DashboardPlannedRideCard(ride: PlannedRide, onClick: () -> Unit) {
             ) {
                 Button(
                     onClick = onClick,
-                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFFFA500)),
+                    colors = ButtonDefaults.buttonColors(containerColor = AccentPrimary),
                     contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
                     shape = RoundedCornerShape(20.dp),
                     modifier = Modifier.height(36.dp)
@@ -661,81 +723,13 @@ fun DashboardPlannedRideCard(ride: PlannedRide, onClick: () -> Unit) {
                     )
                     Spacer(modifier = Modifier.width(6.dp))
                     Icon(
-                        imageVector = Icons.Default.ArrowForward,
+                        imageVector = Icons.AutoMirrored.Filled.ArrowForward,
                         contentDescription = null,
                         tint = Color.Black,
                         modifier = Modifier.size(14.dp)
                     )
                 }
             }
-        }
-    }
-}
-
-@Composable
-fun HistoryItemRow(ride: PlannedRide) {
-    // Optimization: Remember formatters so they aren't re-instantiated on every scroll frame
-    val dayFormatter = remember { SimpleDateFormat("dd", Locale.US) }
-    val monthFormatter = remember { SimpleDateFormat("MMM", Locale.US) }
-    val rideDate = remember(ride.rideDate) { Date(ride.rideDate) }
-
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .background(MaterialTheme.colorScheme.surface, RoundedCornerShape(12.dp))
-            .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(12.dp))
-            .padding(16.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Column(
-            horizontalAlignment = Alignment.CenterHorizontally,
-            modifier = Modifier
-                .background(MaterialTheme.colorScheme.surfaceVariant, RoundedCornerShape(8.dp))
-                .padding(8.dp)
-        ) {
-            Text(
-                text = dayFormatter.format(rideDate),
-                color = MaterialTheme.colorScheme.onSurface,
-                fontWeight = FontWeight.Bold,
-                fontSize = 16.sp
-            )
-            Text(
-                text = monthFormatter.format(rideDate),
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                fontSize = 12.sp
-            )
-        }
-
-        Spacer(modifier = Modifier.width(16.dp))
-
-        Column(modifier = Modifier.weight(1f)) {
-            Text(
-                text = ride.endLocation,
-                color = MaterialTheme.colorScheme.onSurface,
-                fontWeight = FontWeight.Bold,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-            Text(
-                text = "From: ${ride.startLocation}",
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                fontSize = 12.sp,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-        }
-
-        Column(horizontalAlignment = Alignment.End) {
-            Text(
-                text = ride.totalDistance ?: "-- km",
-                color = MaterialTheme.colorScheme.onSurface,
-                fontWeight = FontWeight.Bold
-            )
-            Text(
-                text = ride.totalCost ?: "",
-                color = Color(0xFF4CAF50),
-                fontSize = 12.sp
-            )
         }
     }
 }
@@ -900,7 +894,7 @@ private fun PlaceListItem(place: NearbyPlace, onClick: () -> Unit) {
 
             Text(
                 text = "${"%.1f".format(Locale.US, place.distance)} km",
-                color = Color(0xFFFF9500),
+                color = AccentPrimary,
                 fontWeight = FontWeight.Bold,
                 fontSize = 12.sp,
                 modifier = Modifier.align(Alignment.Top)

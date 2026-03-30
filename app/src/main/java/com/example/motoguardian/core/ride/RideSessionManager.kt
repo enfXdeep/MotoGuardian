@@ -14,39 +14,41 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlin.math.pow
-import kotlin.math.atan2
-import kotlin.math.cos
-import kotlin.math.sin
-import kotlin.math.sqrt
 
 class RideSessionManager(
     private val locationProvider: LocationProvider,
     private val repository: RideSessionRepository,
     private val classifier: TripClassifier
 ) {
+    // ── State exposed to UI ───────────────────────────────────────
     private val _rideState = MutableStateFlow<RideState>(RideState.Idle)
     val rideState: StateFlow<RideState> = _rideState.asStateFlow()
 
     private val _liveStats = MutableStateFlow<LiveRideStats?>(null)
     val liveStats: StateFlow<LiveRideStats?> = _liveStats.asStateFlow()
 
+    // ── Internal state ────────────────────────────────────────────
     private val activeSamples = mutableListOf<SpeedSample>()
     private var sessionStartTime = 0L
-    private var harshAccelerationCount = 0
-    private var lastSpeedKmh = 0f
     private val handler = Handler(Looper.getMainLooper())
     private val gson = Gson()
     private val coroutineScope = CoroutineScope(Dispatchers.IO)
 
+    // ── Interval bounds ───────────────────────────────────────────
     companion object {
-        private const val MIN_INTERVAL_MS = 10_000L
-        private const val MAX_INTERVAL_MS = 30_000L
-        private const val MID_INTERVAL_MS = 20_000L
+        private const val MIN_INTERVAL_MS = 10_000L    // 10 seconds
+        private const val MAX_INTERVAL_MS = 30_000L    // 30 seconds
+        private const val MID_INTERVAL_MS = 20_000L    // 20 seconds
+
+        // Speed change thresholds to decide interval
         private const val HIGH_SPEED_CHANGE = 25f
         private const val LOW_SPEED_CHANGE = 10f
+
+        // GPS accuracy threshold — ignore noisy readings
         private const val MAX_ACCEPTABLE_ACCURACY_METERS = 25f
     }
 
+    // ── Sealed state classes ──────────────────────────────────────
     sealed class RideState {
         object Idle : RideState()
         object Active : RideState()
@@ -54,9 +56,10 @@ class RideSessionManager(
         data class Error(val message: String) : RideState()
     }
 
+    // ── Live stats shown on Dashboard during ride ─────────────────
     data class LiveRideStats(
         val durationMinutes: Float,
-        val distanceKm: Float,           // NEW: Live Distance
+        val distanceKm: Float,
         val currentSpeedKmh: Float,
         val avgSpeedKmh: Float,
         val maxSpeedKmh: Float,
@@ -65,16 +68,19 @@ class RideSessionManager(
         val tripProfile: TripProfile
     )
 
+    // ═════════════════════════════════════════════════════════════
+    // PUBLIC API
+    // ═════════════════════════════════════════════════════════════
+
     fun startRide() {
-        if (_rideState.value is RideState.Active) return
+        if (_rideState.value is RideState.Active) return  // guard double tap
 
         activeSamples.clear()
         sessionStartTime = System.currentTimeMillis()
-        harshAccelerationCount = 0
-        lastSpeedKmh = 0f
         _rideState.value = RideState.Active
         _liveStats.value = null
 
+        // First sample immediately so UI shows data fast
         scheduleSample(MIN_INTERVAL_MS)
     }
 
@@ -83,7 +89,9 @@ class RideSessionManager(
         val endTime = System.currentTimeMillis()
         val durationMinutes = (endTime - sessionStartTime) / 60_000f
 
-        if (activeSamples.size < 5 || durationMinutes < 10f) {
+        // FIX: Lowered sample requirement to 2 (Since our interval can be up to 30s,
+        // a 1-minute ride might perfectly legally only collect 2 samples!)
+        if (activeSamples.size < 2 || durationMinutes < 1f) {
             _rideState.value = RideState.Idle
             _liveStats.value = null
             return
@@ -91,7 +99,11 @@ class RideSessionManager(
 
         val session = buildSession(endTime)
 
-        // Put state into completed so UI can grab the session for the Summary Popup
+        // Save to database
+        coroutineScope.launch {
+            repository.saveSession(session)
+        }
+
         _rideState.value = RideState.Completed(session)
         _liveStats.value = null
     }
@@ -99,6 +111,10 @@ class RideSessionManager(
     fun resetState() {
         _rideState.value = RideState.Idle
     }
+
+    // ═════════════════════════════════════════════════════════════
+    // INTERNAL — SAMPLING
+    // ═════════════════════════════════════════════════════════════
 
     private fun scheduleSample(delayMs: Long) {
         if (_rideState.value !is RideState.Active) return
@@ -117,6 +133,7 @@ class RideSessionManager(
                         activeSamples.add(sample)
                         updateLiveStats(sample)
                     }
+
                     scheduleSample(getNextInterval())
                 },
                 onFailure = {
@@ -125,6 +142,10 @@ class RideSessionManager(
             )
         }, delayMs)
     }
+
+    // ═════════════════════════════════════════════════════════════
+    // INTERNAL — ADAPTIVE INTERVAL
+    // ═════════════════════════════════════════════════════════════
 
     private fun getNextInterval(): Long {
         if (activeSamples.size < 3) return MIN_INTERVAL_MS
@@ -142,40 +163,22 @@ class RideSessionManager(
         }
     }
 
-    // --- MATHEMATICAL DISTANCE CALCULATION ---
-    private fun calculateDistanceKm(): Float {
-        var distance = 0f
-        for (i in 0 until activeSamples.size - 1) {
-            val s1 = activeSamples[i]
-            val s2 = activeSamples[i + 1]
-            distance += haversine(s1.lat, s1.lng, s2.lat, s2.lng)
-        }
-        return distance
-    }
-
-    private fun haversine(lat1: Double, lon1: Double, lat2: Double, lon2: Double): Float {
-        val r = 6371.0 // Earth radius in km
-        val dLat = Math.toRadians(lat2 - lat1)
-        val dLon = Math.toRadians(lon2 - lon1)
-        val a = sin(dLat / 2) * sin(dLat / 2) +
-                cos(Math.toRadians(lat1)) * cos(Math.toRadians(lat2)) *
-                sin(dLon / 2) * sin(dLon / 2)
-        val c = 2 * atan2(sqrt(a), sqrt(1 - a))
-        return (r * c).toFloat()
-    }
+    // ═════════════════════════════════════════════════════════════
+    // INTERNAL — LIVE STATS + SESSION BUILDER
+    // ═════════════════════════════════════════════════════════════
 
     private fun updateLiveStats(latestSample: SpeedSample) {
-        val speedDiff = latestSample.speedKmh - lastSpeedKmh
-        if (speedDiff > 20f && activeSamples.size > 1) {
-            harshAccelerationCount++
-        }
-        lastSpeedKmh = latestSample.speedKmh
-
         val durationMinutes = (System.currentTimeMillis() - sessionStartTime) / 60_000f
         val speeds = activeSamples.map { it.speedKmh }
-        val avgSpeed = speeds.filter { it > 2f }.average().toFloat()
+
+        // FIX: Prevent NaN by ensuring the list isn't empty before calling .average()
+        val movingSpeeds = speeds.filter { it > 2f }
+        val avgSpeed = if (movingSpeeds.isNotEmpty()) movingSpeeds.average().toFloat() else 0f
         val maxSpeed = speeds.maxOrNull() ?: 0f
+
         val trafficRatio = activeSamples.count { it.speedKmh in 1f..15f }.toFloat() / activeSamples.size
+
+        val distanceKm = avgSpeed * (durationMinutes / 60f)
 
         val liveProfile = classifier.classifyFromValues(
             avgSpeedKmh = avgSpeed,
@@ -185,11 +188,9 @@ class RideSessionManager(
             sampleCount = activeSamples.size
         )
 
-        val currentDistance = calculateDistanceKm()
-
         _liveStats.value = LiveRideStats(
             durationMinutes = durationMinutes,
-            distanceKm = currentDistance, // Updates live in UI
+            distanceKm = distanceKm,
             currentSpeedKmh = latestSample.speedKmh,
             avgSpeedKmh = avgSpeed,
             maxSpeedKmh = maxSpeed,
@@ -210,6 +211,14 @@ class RideSessionManager(
         val idleRatio = activeSamples.count { it.speedKmh < 1f }.toFloat() / activeSamples.size
         val durationMinutes = (endTime - sessionStartTime) / 60_000f
 
+        val distanceKm = avgSpeed * (durationMinutes / 60f)
+
+        var harshAccelCount = 0
+        for (i in 1 until activeSamples.size) {
+            val speedDiff = activeSamples[i].speedKmh - activeSamples[i - 1].speedKmh
+            if (speedDiff > 15f) harshAccelCount++
+        }
+
         val profile = classifier.classifyFromValues(
             avgSpeedKmh = avgSpeed,
             speedVariance = variance,
@@ -219,20 +228,20 @@ class RideSessionManager(
         )
 
         val samplesJson = gson.toJson(activeSamples)
-        val finalDistance = calculateDistanceKm()
 
         return RideSession(
             startTime = sessionStartTime,
             endTime = endTime,
             durationMinutes = durationMinutes,
-            distanceKm = finalDistance, // Saved to DB
+            distanceKm = distanceKm,
             avgSpeedKmh = avgSpeed,
             maxSpeedKmh = maxSpeed,
             speedVariance = variance,
             trafficRatio = trafficRatio,
             idleRatio = idleRatio,
             tripProfile = profile.name,
-            harshAccelerationCount = harshAccelerationCount,
+            harshAccelerationCount = harshAccelCount,
+            isSaved = true,
             samplesJson = samplesJson
         )
     }

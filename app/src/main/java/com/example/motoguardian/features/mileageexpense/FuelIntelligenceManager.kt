@@ -157,8 +157,12 @@ object FuelIntelligenceManager {
                             ?: if (prev.totalCost != null && prev.fuelAdded > 0) (prev.totalCost / prev.fuelAdded).toFloat() else 0f
 
                         val tripProfile = session?.let {
-                            try { TripProfile.valueOf(it.tripProfile) }
-                            catch (e: IllegalArgumentException) { TripProfile.UNKNOWN }
+                            if (it.isSaved) {
+                                try { TripProfile.valueOf(it.tripProfile) }
+                                catch (e: IllegalArgumentException) { TripProfile.UNKNOWN }
+                            } else {
+                                TripProfile.UNKNOWN // Force unknown if not officially saved
+                            }
                         } ?: TripProfile.UNKNOWN
 
                         trips.add(

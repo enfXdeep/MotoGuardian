@@ -5,8 +5,10 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.content.Context
 import android.content.Intent
+import android.location.LocationManager
 import android.os.Build
 import android.provider.Settings
+import android.widget.Toast
 import androidx.core.app.NotificationCompat
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
@@ -39,14 +41,13 @@ class DashboardViewModel(
     private val sosViewModel: SosViewModel,
     private val mileageExpenseRepository: MileageExpenseRepository,
     private val maintenanceRepository: MaintenanceRepository,
-    val sessionManager: RideSessionManager
+    private val sessionManager: RideSessionManager
 ) : AndroidViewModel(application) {
 
     private val db = AppDatabase.getDatabase(application)
     private val globalOdometerRepository = GlobalOdometerRepository(db.maintenanceDao())
     private val emergencyContactRepository = EmergencyContactRepository(application.applicationContext)
 
-    // --- STATE ---
     private val _isRideActive = MutableStateFlow(false)
     val isRideActive: StateFlow<Boolean> = _isRideActive.asStateFlow()
 
@@ -59,12 +60,18 @@ class DashboardViewModel(
     private val _hasOverlayPermission = MutableStateFlow(false)
     val hasOverlayPermission: StateFlow<Boolean> = _hasOverlayPermission.asStateFlow()
 
+    private val _showGpsWarning = MutableStateFlow(false)
+    val showGpsWarning: StateFlow<Boolean> = _showGpsWarning.asStateFlow()
+
+    private val _showBatteryWarning = MutableStateFlow(false)
+    val showBatteryWarning: StateFlow<Boolean> = _showBatteryWarning.asStateFlow()
+
     private val _liveDurationMillis = MutableStateFlow(0L)
     private val _liveDistanceKm = MutableStateFlow(0.0)
     private val _liveAvgSpeedKmh = MutableStateFlow(0.0f)
 
     val liveDuration: StateFlow<String> = _liveDurationMillis.map { formatDuration(it) }
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), "0:00:00")
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), "00:00")
 
     val liveDistance: StateFlow<String> = _liveDistanceKm.map { String.format(java.util.Locale.US, "%.1f", it) }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), "0.0")
@@ -72,19 +79,16 @@ class DashboardViewModel(
     val liveAvgSpeed: StateFlow<String> = _liveAvgSpeedKmh.map { String.format(java.util.Locale.US, "%.0f", it) }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), "0")
 
-    // --- HEALTH MONITORING ---
-    val healthReportState: StateFlow<HealthMonitoringEngine.HealthReport?> = mileageExpenseRepository.getAllFuelLogsStream()
+    val healthReportState: StateFlow<HealthMonitoringEngine.HealthReport?> = db.fuelLogDao().getAllFuelLogs()
         .map { logs -> HealthMonitoringEngine.calculate(logs) }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
 
-    // --- GAMIFICATION ---
-    val gamificationState: StateFlow<GamificationEngine.GamificationResult?> = mileageExpenseRepository.getAllFuelLogsStream()
+    val gamificationState: StateFlow<GamificationEngine.GamificationResult?> = db.fuelLogDao().getAllFuelLogs()
         .map { logs -> GamificationEngine.calculate(logs) }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
 
     val averageMileage: StateFlow<String> = db.fuelLogDao().getAllFuelLogsWithSession()
         .map { logsWithSession ->
-            // Pull the True Learned Baseline from the AI Engine
             val profile = com.example.motoguardian.features.mileageexpense.FuelIntelligenceManager
                 .AdvancedArchitecture
                 .analyze(logsWithSession, 0.0, 14.0)
@@ -95,7 +99,6 @@ class DashboardViewModel(
             if (baseline > 0f) {
                 String.format(java.util.Locale.US, "%.1f km/l", baseline)
             } else {
-                // Fallback to the latest log if the AI needs more data to learn
                 val fullTankLogs = logsWithSession.map { it.fuelLog }.filter { it.isFullTank }.sortedByDescending { it.date }
                 if (fullTankLogs.size >= 2 && fullTankLogs[0].fuelAdded > 0) {
                     val dist = fullTankLogs[0].odometerReading - fullTankLogs[1].odometerReading
@@ -107,8 +110,19 @@ class DashboardViewModel(
         }
         .stateIn(scope = viewModelScope, started = SharingStarted.WhileSubscribed(5000), initialValue = "-- km/l")
 
-    val totalDistance: StateFlow<String> = globalOdometerRepository.currentOdometer.map { "$it km" }
-        .stateIn(scope = viewModelScope, started = SharingStarted.WhileSubscribed(5000), initialValue = "-- km")
+    val totalDistance: StateFlow<String> = maintenanceRepository.getLatestOdometerReadingFlow()
+        .map { odometerReading ->
+            if (odometerReading != null) {
+                String.format(java.util.Locale.US, "%,d km", odometerReading.odometer)
+            } else {
+                "-- km"
+            }
+        }
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5000),
+            initialValue = "-- km"
+        )
 
     private val notificationManager = application.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
 
@@ -131,8 +145,39 @@ class DashboardViewModel(
         }
     }
 
-    fun startRide(context: Context) {
+    fun dismissGpsWarning() { _showGpsWarning.value = false }
+    fun dismissBatteryWarning() { _showBatteryWarning.value = false }
+
+    fun startRide(context: Context, ignoreGpsWarning: Boolean = false, ignoreBatteryWarning: Boolean = false) {
         checkOverlayPermission()
+
+        // 1. Check if GPS Hardware is actually on
+        val locationManager = context.getSystemService(Context.LOCATION_SERVICE) as LocationManager
+        val isGpsEnabled = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            locationManager.isLocationEnabled
+        } else {
+            locationManager.isProviderEnabled(LocationManager.GPS_PROVIDER)
+        }
+
+        if (!isGpsEnabled && !ignoreGpsWarning) {
+            _showGpsWarning.value = true
+            Toast.makeText(context, "Please turn on GPS (Location) to start the ride.", Toast.LENGTH_LONG).show()
+            return
+        }
+
+        // 2. Check Battery Optimization
+        val powerManager = context.getSystemService(Context.POWER_SERVICE) as android.os.PowerManager
+        val isIgnoringBatteryOptimizations = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            powerManager.isIgnoringBatteryOptimizations(context.packageName)
+        } else {
+            true
+        }
+
+        if (!isIgnoringBatteryOptimizations && !ignoreBatteryWarning) {
+            _showBatteryWarning.value = true
+            return
+        }
+
         if (hasOverlayPermission.value) {
             _isRideActive.value = true
 
@@ -153,19 +198,35 @@ class DashboardViewModel(
             startAutoEndRideTimer(context)
             showRideStatusNotification("Ride started - SOS active")
 
-            sosViewModel.startMonitoring()
+            viewModelScope.launch {
+                val fallDetectionEnabled = emergencyContactRepository.getFallDetectionEnabled().first()
+                if (fallDetectionEnabled) {
+                    sosViewModel.startMonitoring()
+                }
+            }
+
             sessionManager.startRide()
+
+            // Feed live GPS speed into crash detector continuously
+            viewModelScope.launch {
+                sessionManager.liveStats.collect { stats ->
+                    if (_isRideActive.value && stats != null) {
+                        sosViewModel.updateCurrentSpeed(stats.currentSpeedKmh)
+                    }
+                }
+            }
         }
     }
 
     fun stopRide(context: Context) {
+        sosViewModel.updateCurrentSpeed(0f)
+
         _isRideActive.value = false
         durationUpdateJob?.cancel()
         val intent = Intent(context, FloatingSosService::class.java)
         context.stopService(intent)
         autoEndRideJob?.cancel()
         showRideStatusNotification("Ride ended - SOS deactivated")
-
         sosViewModel.stopMonitoring()
         sessionManager.stopRide()
     }
@@ -195,20 +256,28 @@ class DashboardViewModel(
         val hours = TimeUnit.MILLISECONDS.toHours(millis)
         val minutes = TimeUnit.MILLISECONDS.toMinutes(millis) % 60
         val seconds = TimeUnit.MILLISECONDS.toSeconds(millis) % 60
-        return String.format(java.util.Locale.US, "%d:%02d:%02d", hours, minutes, seconds)
+
+        return when {
+            hours > 0 -> String.format(java.util.Locale.US, "%d:%02d:%02d", hours, minutes, seconds)
+            else -> String.format(java.util.Locale.US, "%02d:%02d", minutes, seconds)
+        }
     }
 
     fun saveFinalRideSession(session: RideSession, manualDistanceKm: Float?, newOdometer: Int) {
         viewModelScope.launch(Dispatchers.IO) {
             val finalDistance = manualDistanceKm ?: session.distanceKm
             globalOdometerRepository.updateGlobalOdometer(newOdometer, "Ride Completed")
-            val updatedSession = session.copy(distanceKm = finalDistance)
+            val updatedSession = session.copy(distanceKm = finalDistance, isSaved = true)
             db.rideSessionDao().insertRideSession(updatedSession)
             sessionManager.resetState()
         }
     }
 
-    fun dismissRideSummary() {
-        sessionManager.resetState()
+    fun dismissRideSummary(session: RideSession) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val unsavedSession = session.copy(isSaved = false)
+            db.rideSessionDao().insertRideSession(unsavedSession)
+            sessionManager.resetState()
+        }
     }
 }

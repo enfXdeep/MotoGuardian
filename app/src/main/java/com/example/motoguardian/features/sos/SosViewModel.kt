@@ -17,7 +17,6 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 
 class SosViewModel(application: Application) : AndroidViewModel(application) {
@@ -26,7 +25,7 @@ class SosViewModel(application: Application) : AndroidViewModel(application) {
     private val emergencyContactRepository = EmergencyContactRepository(application.applicationContext)
     private val sensorCapabilityHelper = SensorCapabilityHelper(application.applicationContext)
     private var countdownJob: Job? = null
-    private var countdownInitialSeconds = 5 // Default value, will be updated from repository
+    private var countdownInitialSeconds = 5
     private var isFallDetectionEnabled = false
 
     private val _isCrashDetected = MutableStateFlow(false)
@@ -52,15 +51,28 @@ class SosViewModel(application: Application) : AndroidViewModel(application) {
                 countdownInitialSeconds = seconds
             }
         }
+        // ── Sync sensitivity setting into SensorDataManager ──────────────────
+        viewModelScope.launch {
+            emergencyContactRepository.getCrashSensitivity().collect { level ->
+                sensorDataManager.sensitivityLevel = level
+            }
+        }
     }
 
     fun clearSosStatusMessage() {
         _sosStatusMessage.value = null
     }
 
+    // ── Called by DashboardViewModel on every GPS sample during a ride ────────
+    // Keeps SensorDataManager's speed gate up to date so it can filter
+    // low-speed false positives correctly.
+    fun updateCurrentSpeed(speedKmh: Float) {
+        sensorDataManager.currentSpeedKmh = speedKmh
+    }
+
     private fun handleCrashDetection() {
-        if (!_isCountdownActive.value) { // Only start if not already counting down
-            AudibleAlertPlayer.playBeepSequence() // Play the audible alert
+        if (!_isCountdownActive.value) {
+            AudibleAlertPlayer.playBeepSequence()
             _isCrashDetected.value = true
             _isCountdownActive.value = true
             _countdownSeconds.value = countdownInitialSeconds
@@ -71,7 +83,7 @@ class SosViewModel(application: Application) : AndroidViewModel(application) {
                     _countdownSeconds.value = i
                     if (i == 0) {
                         triggerSosAction()
-                        _isCountdownActive.value = false // Countdown finished
+                        _isCountdownActive.value = false
                         break
                     }
                     delay(1000)
@@ -84,22 +96,23 @@ class SosViewModel(application: Application) : AndroidViewModel(application) {
 
     fun manuallyTriggerSos() {
         Log.d(TAG, "SOS manually triggered by user.")
-        _sosStatusMessage.value = null // Clear previous status
-        // Cancel any ongoing countdown from sensor detection if user explicitly triggers
-        // This ensures a fresh start if the user hits SOS during an automated countdown.
+        _sosStatusMessage.value = null
         if (_isCountdownActive.value) {
             countdownJob?.cancel()
             _isCountdownActive.value = false
-            _isCrashDetected.value = false // Reset crash detection state as it's a manual trigger
+            _isCrashDetected.value = false
         }
-        handleCrashDetection() // This will start the countdown
+        handleCrashDetection()
     }
 
     private fun triggerSosAction() {
         viewModelScope.launch {
             Log.d(TAG, "Starting SOS Foreground Service...")
             try {
-                val intent = Intent(getApplication(), SosForegroundService::class.java)
+                val intent = Intent(getApplication(), SosForegroundService::class.java).apply {
+                    // Pass current speed so the SMS message can include it
+                    putExtra(SosForegroundService.EXTRA_SPEED_KMH, sensorDataManager.currentSpeedKmh)
+                }
                 ContextCompat.startForegroundService(getApplication(), intent)
                 _sosStatusMessage.value = "SOS alerts are being sent in the background."
             } catch (e: Exception) {
@@ -110,11 +123,10 @@ class SosViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun startMonitoring() {
-        // This will now be called explicitly from DashboardViewModel
         if (isFallDetectionEnabled) {
             when (sensorCapabilityHelper.getDetectionAccuracyLevel()) {
                 DetectionAccuracy.UNAVAILABLE -> {
-                    Log.w(TAG, "Cannot start monitoring: Necessary sensors are unavailable.")
+                    Log.w(TAG, "Cannot start monitoring: Necessary sensors unavailable.")
                     _sosStatusMessage.value = "Fall detection is not supported on this device."
                 }
                 else -> {
@@ -134,6 +146,8 @@ class SosViewModel(application: Application) : AndroidViewModel(application) {
     fun stopMonitoring() {
         Log.d(TAG, "Stopping sensor monitoring.")
         sensorDataManager.stopListening()
+        // Reset speed gate so detection is clean next ride
+        sensorDataManager.currentSpeedKmh = 0f
         countdownJob?.cancel()
         _isCrashDetected.value = false
         _isCountdownActive.value = false

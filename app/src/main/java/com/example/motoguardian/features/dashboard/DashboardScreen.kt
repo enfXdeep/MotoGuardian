@@ -36,13 +36,14 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
-import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
@@ -102,7 +103,16 @@ fun DashboardScreen(
 
     val rideState by dashboardViewModel.rideState.collectAsState()
     val currentOdometer by maintenanceViewModel.latestOdometerValue.collectAsState()
+
+    // RESTORED: Advanced Architecture States for the Interactive Hub
     val gamification by dashboardViewModel.gamificationState.collectAsState()
+    val healthReport by dashboardViewModel.healthReportState.collectAsState()
+    val ecoSavingsResult by mileageExpenseViewModel.ecoSavingsResult.collectAsState()
+
+    val context = LocalContext.current
+
+    val showGpsWarning by dashboardViewModel.showGpsWarning.collectAsState()
+    val showBatteryWarning by dashboardViewModel.showBatteryWarning.collectAsState()
 
     if (dialogType != null) {
         AddLogDialog(
@@ -154,6 +164,63 @@ fun DashboardScreen(
         )
     }
 
+    if (showGpsWarning) {
+        AlertDialog(
+            containerColor = MaterialTheme.colorScheme.surface,
+            onDismissRequest = { dashboardViewModel.dismissGpsWarning() },
+            title = { Text("GPS is Disabled", color = MaterialTheme.colorScheme.onSurface, fontWeight = FontWeight.Bold) },
+            text = { Text("MotoGuardian needs Location Services turned on to track your distance, speed, and execute fall detection accurately.", color = MaterialTheme.colorScheme.onSurfaceVariant) },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        dashboardViewModel.dismissGpsWarning()
+                        context.startActivity(Intent(Settings.ACTION_LOCATION_SOURCE_SETTINGS))
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = AccentPrimary)
+                ) { Text("Turn On GPS", color = Color.Black, fontWeight = FontWeight.Bold) }
+            },
+            dismissButton = {
+                OutlinedButton(
+                    onClick = {
+                        dashboardViewModel.dismissGpsWarning()
+                        dashboardViewModel.startRide(context, ignoreGpsWarning = true)
+                    },
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+                ) { Text("Ride Anyway", color = MaterialTheme.colorScheme.onSurface) }
+            }
+        )
+    }
+
+    if (showBatteryWarning) {
+        AlertDialog(
+            containerColor = MaterialTheme.colorScheme.surface,
+            onDismissRequest = { dashboardViewModel.dismissBatteryWarning() },
+            title = { Text("Background Tracking", color = MaterialTheme.colorScheme.onSurface, fontWeight = FontWeight.Bold) },
+            text = { Text("To prevent Android from aggressively killing the ride tracker to save battery when your screen is off, please disable battery optimization for MotoGuardian.", color = MaterialTheme.colorScheme.onSurfaceVariant) },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        dashboardViewModel.dismissBatteryWarning()
+                        val intent = Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS).apply {
+                            data = Uri.parse("package:${context.packageName}")
+                        }
+                        context.startActivity(intent)
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = AccentPrimary)
+                ) { Text("Fix Now", color = Color.Black, fontWeight = FontWeight.Bold) }
+            },
+            dismissButton = {
+                OutlinedButton(
+                    onClick = {
+                        dashboardViewModel.dismissBatteryWarning()
+                        dashboardViewModel.startRide(context, ignoreGpsWarning = true, ignoreBatteryWarning = true)
+                    },
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+                ) { Text("Ignore", color = MaterialTheme.colorScheme.onSurface) }
+            }
+        )
+    }
+
     val sosStatusMessage by sosViewModel.sosStatusMessage.collectAsState()
     LaunchedEffect(sosStatusMessage) {
         sosStatusMessage?.let {
@@ -177,8 +244,9 @@ fun DashboardScreen(
                     maintenanceViewModel = maintenanceViewModel,
                     sosViewModel = sosViewModel,
                     dashboardViewModel = dashboardViewModel,
-                    mileageExpenseViewModel = mileageExpenseViewModel,
                     gamification = gamification,
+                    healthReport = healthReport,
+                    ecoSavingsResult = ecoSavingsResult,
                     permissionsGranted = permissionsGranted,
                     onRequestPermissions = { permissionsLauncher.launch(requiredPermissions.toTypedArray()) },
                     snackbarHostState = snackbarHostState
@@ -198,12 +266,13 @@ fun DashboardScreen(
             showAddExpenseDialog = { dialogType = DialogType.EXPENSE }
         )
 
+        // RESTORED: Ride Summary Post-Ride Dialog
         if (rideState is RideSessionManager.RideState.Completed) {
             val session = (rideState as RideSessionManager.RideState.Completed).session
             PostRideSummaryDialog(
                 session = session,
                 currentOdometer = currentOdometer ?: 0,
-                onDismiss = { dashboardViewModel.dismissRideSummary() },
+                onDismiss = { dashboardViewModel.dismissRideSummary(session) },
                 onSave = { manualDist, newOdo ->
                     dashboardViewModel.saveFinalRideSession(session, manualDist, newOdo)
                 }
@@ -222,81 +291,253 @@ fun PostRideSummaryDialog(
     var overrideOdo by remember { mutableStateOf(false) }
     var newOdoText by remember { mutableStateOf((currentOdometer + session.distanceKm).toInt().toString()) }
 
-    AlertDialog(
-        containerColor = MaterialTheme.colorScheme.surface,
-        titleContentColor = MaterialTheme.colorScheme.onSurface,
-        textContentColor = MaterialTheme.colorScheme.onSurfaceVariant,
-        onDismissRequest = onDismiss,
-        title = { Text("Ride Complete!", fontWeight = FontWeight.Bold) },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                    MetricItem("Distance", String.format(Locale.US, "%.1f km", session.distanceKm), AccentPrimary)
-                    MetricItem("Duration", "${session.durationMinutes.toInt()} min", MaterialTheme.colorScheme.onSurface)
-                    MetricItem("Max Speed", "${session.maxSpeedKmh.toInt()} km/h", MaterialTheme.colorScheme.onSurface)
-                }
-
-                if (session.harshAccelerationCount > 0) {
-                    Text("⚠️ Detected ${session.harshAccelerationCount} harsh accelerations.", color = AlertDestructive, style = MaterialTheme.typography.bodySmall)
+    androidx.compose.ui.window.Dialog(onDismissRequest = onDismiss) {
+        Card(
+            shape = RoundedCornerShape(24.dp),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column {
+                // Header
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(
+                            Brush.horizontalGradient(
+                                colors = listOf(
+                                    Color(0xFF4ADE80).copy(alpha = 0.15f),
+                                    MaterialTheme.colorScheme.surface
+                                )
+                            )
+                        )
+                ) {
+                    Row(
+                        modifier = Modifier.padding(20.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(16.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(48.dp)
+                                .background(Color(0xFF4ADE80).copy(alpha = 0.2f), CircleShape)
+                                .border(1.dp, Color(0xFF4ADE80).copy(alpha = 0.3f), CircleShape),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(Icons.Rounded.Flag, contentDescription = null, tint = Color(0xFF4ADE80))
+                        }
+                        Column {
+                            Text("Ride Complete!", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Black, color = MaterialTheme.colorScheme.onSurface)
+                            Text("Here's how you did on this trip.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    }
                 }
 
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
 
-                Text(
-                    text = "The GPS recorded ${String.format(Locale.US, "%.1f", session.distanceKm)} km. If this is inaccurate, you can correct your odometer below.",
-                    style = MaterialTheme.typography.bodySmall
-                )
-
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier.fillMaxWidth().clickable { overrideOdo = !overrideOdo }
-                ) {
-                    Checkbox(checked = overrideOdo, onCheckedChange = { overrideOdo = it }, colors = CheckboxDefaults.colors(checkedColor = AccentPrimary))
-                    Text("Update Odometer Manually", color = MaterialTheme.colorScheme.onSurface, style = MaterialTheme.typography.bodyMedium)
-                }
-
-                if (overrideOdo) {
-                    OutlinedTextField(
-                        value = newOdoText,
-                        onValueChange = { newOdoText = it.filter { char -> char.isDigit() } },
-                        label = { Text("Final Odometer Reading") },
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                        colors = OutlinedTextFieldDefaults.colors(
-                            focusedTextColor = MaterialTheme.colorScheme.onSurface,
-                            unfocusedTextColor = MaterialTheme.colorScheme.onSurface
-                        )
-                    )
-                }
-            }
-        },
-        confirmButton = {
-            Button(
-                onClick = {
-                    if (overrideOdo) {
-                        val newOdo = newOdoText.toIntOrNull() ?: currentOdometer
-                        val manualDist = (newOdo - currentOdometer).toFloat().coerceAtLeast(0f)
-                        onSave(manualDist, newOdo)
-                    } else {
-                        val newOdo = currentOdometer + session.distanceKm.toInt()
-                        onSave(null, newOdo)
+                // Content
+                Column(modifier = Modifier.padding(20.dp)) {
+                    // Top Stats (Distance & Time)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.3f), RoundedCornerShape(16.dp))
+                            .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(16.dp))
+                            .padding(16.dp),
+                        horizontalArrangement = Arrangement.SpaceEvenly,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.weight(1f)) {
+                            Text("DISTANCE", style = MaterialTheme.typography.labelSmall, fontSize = 10.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurfaceVariant, letterSpacing = 1.sp)
+                            Spacer(modifier = Modifier.height(4.dp))
+                            Text(
+                                buildAnnotatedString {
+                                    withStyle(SpanStyle(fontSize = 28.sp, fontWeight = FontWeight.Black, color = AccentPrimary)) {
+                                        append(String.format(Locale.US, "%.1f", session.distanceKm))
+                                    }
+                                    withStyle(SpanStyle(fontSize = 14.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurfaceVariant)) {
+                                        append(" km")
+                                    }
+                                }
+                            )
+                        }
+                        Box(modifier = Modifier.width(1.dp).height(40.dp).background(MaterialTheme.colorScheme.outlineVariant))
+                        Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.weight(1f)) {
+                            Text("TIME", style = MaterialTheme.typography.labelSmall, fontSize = 10.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurfaceVariant, letterSpacing = 1.sp)
+                            Spacer(modifier = Modifier.height(4.dp))
+                            Text(
+                                buildAnnotatedString {
+                                    withStyle(SpanStyle(fontSize = 28.sp, fontWeight = FontWeight.Black, color = MaterialTheme.colorScheme.onSurface)) {
+                                        append("${session.durationMinutes.toInt()}")
+                                    }
+                                    withStyle(SpanStyle(fontSize = 14.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurfaceVariant)) {
+                                        append(" min")
+                                    }
+                                }
+                            )
+                        }
                     }
-                },
-                colors = ButtonDefaults.buttonColors(containerColor = AccentPrimary)
-            ) { Text("Save Route Data", color = Color.Black, fontWeight = FontWeight.Bold) }
-        },
-        dismissButton = {
-            OutlinedButton(onClick = onDismiss, border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)) {
-                Text("Discard", color = MaterialTheme.colorScheme.onSurfaceVariant)
+
+                    Spacer(modifier = Modifier.height(12.dp))
+
+                    // Secondary Stats Grid
+                    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        // Avg Speed
+                        Row(
+                            modifier = Modifier
+                                .weight(1f)
+                                .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.3f), RoundedCornerShape(16.dp))
+                                .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(16.dp))
+                                .padding(12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            Box(modifier = Modifier.size(36.dp).background(Color(0xFF3B82F6).copy(alpha = 0.15f), CircleShape), contentAlignment = Alignment.Center) {
+                                Icon(Icons.Rounded.Speed, contentDescription = null, tint = Color(0xFF3B82F6), modifier = Modifier.size(18.dp))
+                            }
+                            Column {
+                                Text("AVG SPEED", style = MaterialTheme.typography.labelSmall, fontSize = 9.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurfaceVariant, letterSpacing = 1.sp)
+                                Text(
+                                    buildAnnotatedString {
+                                        withStyle(SpanStyle(fontSize = 18.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurface)) { append("${session.avgSpeedKmh.toInt()}") }
+                                        withStyle(SpanStyle(fontSize = 11.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurfaceVariant)) { append(" km/h") }
+                                    }
+                                )
+                            }
+                        }
+
+                        // Top Speed
+                        Row(
+                            modifier = Modifier
+                                .weight(1f)
+                                .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.3f), RoundedCornerShape(16.dp))
+                                .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(16.dp))
+                                .padding(12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            Box(modifier = Modifier.size(36.dp).background(Color(0xFFA855F7).copy(alpha = 0.15f), CircleShape), contentAlignment = Alignment.Center) {
+                                Icon(Icons.Rounded.Bolt, contentDescription = null, tint = Color(0xFFA855F7), modifier = Modifier.size(18.dp))
+                            }
+                            Column {
+                                Text("TOP SPEED", style = MaterialTheme.typography.labelSmall, fontSize = 9.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurfaceVariant, letterSpacing = 1.sp)
+                                Text(
+                                    buildAnnotatedString {
+                                        withStyle(SpanStyle(fontSize = 18.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurface)) { append("${session.maxSpeedKmh.toInt()}") }
+                                        withStyle(SpanStyle(fontSize = 11.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurfaceVariant)) { append(" km/h") }
+                                    }
+                                )
+                            }
+                        }
+                    }
+
+                    // Alerts
+                    if (session.harshAccelerationCount > 0) {
+                        Spacer(modifier = Modifier.height(12.dp))
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .background(AlertDestructive.copy(alpha = 0.1f), RoundedCornerShape(12.dp))
+                                .border(1.dp, AlertDestructive.copy(alpha = 0.2f), RoundedCornerShape(12.dp))
+                                .padding(12.dp),
+                            verticalAlignment = Alignment.Top,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            Icon(Icons.Rounded.Warning, contentDescription = null, tint = AlertDestructive, modifier = Modifier.size(20.dp))
+                            Column {
+                                Text("${session.harshAccelerationCount} Harsh Accelerations", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, color = Color(0xFFEF5350))
+                                Text("Aggressive throttle twists detected. This negatively affects your eco-score.", style = MaterialTheme.typography.labelSmall, color = Color(0xFFEF5350).copy(alpha = 0.8f), lineHeight = 14.sp, modifier = Modifier.padding(top = 2.dp))
+                            }
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(20.dp))
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                    Spacer(modifier = Modifier.height(20.dp))
+
+                    // Odometer Checkbox
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable(
+                                interactionSource = remember { MutableInteractionSource() },
+                                indication = null,
+                                onClick = { overrideOdo = !overrideOdo }
+                            ),
+                        verticalAlignment = Alignment.Top,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        // Custom Checkbox
+                        val checkboxBg = if (overrideOdo) AccentPrimary else MaterialTheme.colorScheme.surfaceVariant
+                        val checkboxBorder = if (overrideOdo) AccentPrimary else MaterialTheme.colorScheme.outlineVariant
+                        val checkTint = if (overrideOdo) Color.Black else Color.Transparent
+                        Box(
+                            modifier = Modifier
+                                .padding(top = 2.dp)
+                                .size(20.dp)
+                                .background(checkboxBg, RoundedCornerShape(6.dp))
+                                .border(1.dp, checkboxBorder, RoundedCornerShape(6.dp)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(Icons.Rounded.Check, contentDescription = null, tint = checkTint, modifier = Modifier.size(14.dp))
+                        }
+
+                        Column {
+                            Text("Update Odometer Manually", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurface)
+                            Text("GPS logged ${String.format(Locale.US, "%.1f", session.distanceKm)} km. If this doesn't match your bike's dash exactly, you can override the final reading here.", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, lineHeight = 14.sp, modifier = Modifier.padding(top = 4.dp))
+                        }
+                    }
+
+                    AnimatedVisibility(visible = overrideOdo) {
+                        OutlinedTextField(
+                            value = newOdoText,
+                            onValueChange = { newOdoText = it.filter { char -> char.isDigit() } },
+                            label = { Text("Final Odometer Reading") },
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                            colors = OutlinedTextFieldDefaults.colors(
+                                focusedTextColor = MaterialTheme.colorScheme.onSurface,
+                                unfocusedTextColor = MaterialTheme.colorScheme.onSurface,
+                                focusedBorderColor = AccentPrimary
+                            ),
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.fillMaxWidth().padding(top = 16.dp)
+                        )
+                    }
+
+                    Spacer(modifier = Modifier.height(24.dp))
+
+                    // Actions
+                    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        OutlinedButton(
+                            onClick = onDismiss,
+                            modifier = Modifier.weight(1f).height(48.dp),
+                            shape = RoundedCornerShape(12.dp),
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                            colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.onSurface)
+                        ) {
+                            Text("Skip", fontWeight = FontWeight.Bold)
+                        }
+                        Button(
+                            onClick = {
+                                if (overrideOdo) {
+                                    val newOdo = newOdoText.toIntOrNull() ?: currentOdometer
+                                    val manualDist = (newOdo - currentOdometer).toFloat().coerceAtLeast(0f)
+                                    onSave(manualDist, newOdo)
+                                } else {
+                                    val newOdo = currentOdometer + session.distanceKm.toInt()
+                                    onSave(null, newOdo)
+                                }
+                            },
+                            modifier = Modifier.weight(1f).height(48.dp),
+                            shape = RoundedCornerShape(12.dp),
+                            colors = ButtonDefaults.buttonColors(containerColor = AccentPrimary, contentColor = Color.Black)
+                        ) {
+                            Text("Save Ride", fontWeight = FontWeight.Bold, maxLines = 1)
+                        }
+                    }
+                }
             }
         }
-    )
-}
-
-@Composable
-private fun MetricItem(label: String, value: String, valueColor: Color = MaterialTheme.colorScheme.onSurface) {
-    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-        Text(label, fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        Text(value, fontSize = 14.sp, fontWeight = FontWeight.Bold, color = valueColor)
     }
 }
 
@@ -307,8 +548,9 @@ fun DashboardContent(
     maintenanceViewModel: MaintenanceViewModel,
     sosViewModel: SosViewModel,
     dashboardViewModel: DashboardViewModel,
-    mileageExpenseViewModel: MileageExpenseViewModel,
     gamification: GamificationEngine.GamificationResult?,
+    healthReport: HealthMonitoringEngine.HealthReport?,
+    ecoSavingsResult: FuelIntelligenceManager.EcoSavingsResult?,
     permissionsGranted: Boolean,
     onRequestPermissions: () -> Unit,
     snackbarHostState: SnackbarHostState
@@ -316,20 +558,19 @@ fun DashboardContent(
     val upcomingTasks by maintenanceViewModel.dashboardPendingTasks.collectAsState()
     val averageMileage by dashboardViewModel.averageMileage.collectAsState()
     val totalDistance by dashboardViewModel.totalDistance.collectAsState()
-    val healthReport by dashboardViewModel.healthReportState.collectAsState()
-    val ecoSavingsResult by mileageExpenseViewModel.ecoSavingsResult.collectAsState()
 
     LazyColumn(
         modifier = Modifier
             .fillMaxSize()
             .padding(innerPadding),
-        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 20.dp),
+        contentPadding = PaddingValues(all = 16.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
         item { DashboardHeader(navController) }
         item { SosCard(sosViewModel, permissionsGranted, onRequestPermissions, snackbarHostState) }
         item { StartRideCard(navController, dashboardViewModel, permissionsGranted, onRequestPermissions, snackbarHostState) }
 
+        // RESTORED: The Interactive Hub
         item {
             InteractiveHubCard(
                 upcomingTasksCount = upcomingTasks.size,
@@ -341,13 +582,7 @@ fun DashboardContent(
         }
 
         item {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text("At a Glance", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onBackground)
-            }
+            Text("At a Glance", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onBackground)
         }
         item {
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -368,10 +603,9 @@ fun DashboardContent(
                 )
             }
         }
-
         item {
             Row(
-                modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+                modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text("Upcoming Maintenance", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onBackground)
@@ -384,13 +618,12 @@ fun DashboardContent(
         if (upcomingTasks.isEmpty()) {
             item {
                 Card(
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
                     border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                    shape = RoundedCornerShape(12.dp),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Text(
-                        "No tasks due soon.",
+                        "No upcoming maintenance tasks due soon.",
                         modifier = Modifier.padding(16.dp).fillMaxWidth(),
                         textAlign = TextAlign.Center,
                         style = MaterialTheme.typography.bodyMedium,
@@ -406,154 +639,7 @@ fun DashboardContent(
     }
 }
 
-@OptIn(ExperimentalFoundationApi::class)
-@Composable
-fun SosCard(
-    sosViewModel: SosViewModel,
-    permissionsGranted: Boolean,
-    onRequestPermissions: () -> Unit,
-    snackbarHostState: SnackbarHostState
-) {
-    val haptic = LocalHapticFeedback.current
-    val scope = rememberCoroutineScope()
-
-    Card(
-        shape = RoundedCornerShape(16.dp),
-        colors = CardDefaults.cardColors(containerColor = AlertDestructive.copy(alpha = 0.15f)),
-        border = BorderStroke(1.dp, AlertDestructive.copy(alpha = 0.5f)),
-        modifier = Modifier.combinedClickable(
-            indication = null,
-            interactionSource = remember { MutableInteractionSource() },
-            onClick = { },
-            onLongClick = {
-                if (permissionsGranted) {
-                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                    sosViewModel.manuallyTriggerSos()
-                } else {
-                    scope.launch {
-                        snackbarHostState.showSnackbar("SOS requires permissions.", duration = SnackbarDuration.Long)
-                    }
-                    onRequestPermissions()
-                }
-            }
-        )
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(12.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                Box(
-                    modifier = Modifier
-                        .size(36.dp)
-                        .background(AlertDestructive, CircleShape),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(Icons.Rounded.Warning, contentDescription = "SOS", modifier = Modifier.size(20.dp), tint = Color.White)
-                }
-                Column {
-                    Text("Emergency SOS", fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleSmall, color = AlertDestructive)
-                    Text("Tap and hold to trigger", style = MaterialTheme.typography.labelSmall, color = AlertDestructive.copy(alpha = 0.8f))
-                }
-            }
-            Icon(Icons.Rounded.ChevronRight, contentDescription = null, tint = AlertDestructive.copy(alpha = 0.5f))
-        }
-    }
-}
-
-@Composable
-fun StartRideCard(
-    navController: NavController,
-    dashboardViewModel: DashboardViewModel,
-    permissionsGranted: Boolean,
-    onRequestPermissions: () -> Unit,
-    snackbarHostState: SnackbarHostState
-) {
-    val isRideActive by dashboardViewModel.isRideActive.collectAsState()
-    val liveStats: RideSessionManager.LiveRideStats? by dashboardViewModel.liveRideStats.collectAsState()
-    val context = LocalContext.current
-    val scope = rememberCoroutineScope()
-
-    val containerColor = if (isRideActive) Color(0xFF4ADE80) else AccentPrimary
-
-    Card(
-        shape = RoundedCornerShape(24.dp),
-        colors = CardDefaults.cardColors(containerColor = containerColor),
-        elevation = CardDefaults.cardElevation(defaultElevation = 8.dp),
-        modifier = Modifier.clickable {
-            if (permissionsGranted) {
-                if (isRideActive) dashboardViewModel.stopRide(context)
-                else {
-                    dashboardViewModel.checkOverlayPermission()
-                    if (dashboardViewModel.hasOverlayPermission.value) dashboardViewModel.startRide(context)
-                    else {
-                        scope.launch {
-                            snackbarHostState.showSnackbar("Display overlay permission is required.", actionLabel = "Enable").let {
-                                if (it == SnackbarResult.ActionPerformed) {
-                                    val intent = Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:${context.packageName}"))
-                                    context.startActivity(intent)
-                                }
-                            }
-                        }
-                    }
-                }
-            } else {
-                scope.launch { snackbarHostState.showSnackbar("Location permissions required.") }
-                onRequestPermissions()
-            }
-        }
-    ) {
-        Column(
-            modifier = Modifier.fillMaxWidth().padding(20.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp)
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Column {
-                    Text(
-                        text = if (isRideActive) "Ride in Progress" else "Start Ride",
-                        fontWeight = FontWeight.Black,
-                        fontSize = 24.sp,
-                        color = Color.Black
-                    )
-                    Text(
-                        text = if (isRideActive) "Tap to stop ride" else "GPS Tracking & Fall Detection",
-                        style = MaterialTheme.typography.labelMedium,
-                        fontWeight = FontWeight.Medium,
-                        color = Color.Black.copy(alpha = 0.8f)
-                    )
-                }
-                Box(
-                    modifier = Modifier.size(56.dp).background(Color.Black, CircleShape),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector = if (isRideActive) Icons.Rounded.Stop else Icons.Rounded.PlayArrow,
-                        contentDescription = null,
-                        tint = containerColor,
-                        modifier = Modifier.size(32.dp)
-                    )
-                }
-            }
-
-            if (isRideActive && liveStats != null) {
-                val stats = liveStats!!
-                HorizontalDivider(color = Color.Black.copy(alpha = 0.2f))
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
-                    LiveStatItem("Time", formatDuration(stats.durationMinutes))
-                    LiveStatItem("Dist", String.format(Locale.US, "%.1f km", stats.distanceKm))
-                    LiveStatItem("Speed", "${stats.avgSpeedKmh.toInt()} km/h")
-                }
-            }
-        }
-    }
-}
+// --- RESTORED COMPONENTS START HERE ---
 
 @Composable
 fun InteractiveHubCard(
@@ -639,7 +725,6 @@ private fun HealthHubContent(upcomingTasksCount: Int, healthReport: HealthMonito
     }
 
     Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
-        // Top Section: Score & Basic Status
         Row(verticalAlignment = Alignment.CenterVertically) {
             Box(contentAlignment = Alignment.Center, modifier = Modifier.size(64.dp)) {
                 CircularProgressIndicator(
@@ -662,7 +747,6 @@ private fun HealthHubContent(upcomingTasksCount: Int, healthReport: HealthMonito
             }
         }
 
-        // Bottom Section: Intelligent Insights (Tyres & Seasons)
         if (healthReport?.tyreHealthMessage != null || healthReport?.seasonalInsights != null) {
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
 
@@ -697,7 +781,6 @@ private fun StreakHubContent(gamification: GamificationEngine.GamificationResult
     }
 
     Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
-        // 1. Streaks
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
                 Text(if (gamification.currentStreak > 0) "🔥" else "⛽", fontSize = 28.sp)
@@ -713,7 +796,6 @@ private fun StreakHubContent(gamification: GamificationEngine.GamificationResult
 
         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
 
-        // 2. Monthly Challenge
         Column {
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                 Text("Monthly Challenge", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurface)
@@ -741,7 +823,6 @@ private fun StreakHubContent(gamification: GamificationEngine.GamificationResult
         if (gamification.badges.isNotEmpty()) {
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
 
-            // 3. Badges
             LazyRow(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
                 items(gamification.badges) { badge ->
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
@@ -822,71 +903,201 @@ fun CompactStatCard(title: String, value: String, unit: String, icon: ImageVecto
 }
 
 @Composable
-private fun LiveStatItem(label: String, value: String) {
-    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-        Text(value, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.bodyMedium, color = Color.Black)
-        Text(label, style = MaterialTheme.typography.labelSmall, color = Color.Black.copy(alpha = 0.6f))
-    }
-}
-
-private fun formatDuration(minutes: Float): String {
-    val hrs = (minutes / 60).toInt()
-    val mins = (minutes % 60).toInt()
-    return if (hrs > 0) "${hrs}h ${mins}m" else "${mins}m"
-}
-
-@Composable
 fun DashboardHeader(navController: NavController) {
     val simpleDateFormat = SimpleDateFormat("EEEE, dd MMM", Locale.getDefault())
     val formattedDate = simpleDateFormat.format(Date())
 
     Row(
-        modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
+        modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically
     ) {
         Column {
-            Text(formattedDate, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, fontWeight = FontWeight.Bold, letterSpacing = 1.sp)
-            Text("Dashboard", style = MaterialTheme.typography.headlineLarge, fontWeight = FontWeight.ExtraBold, color = MaterialTheme.colorScheme.onSurface)
+            Text(
+                text = formattedDate,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                fontWeight = FontWeight.Bold,
+                letterSpacing = 1.sp
+            )
+            Text(
+                text = "Dashboard",
+                style = MaterialTheme.typography.headlineLarge,
+                fontWeight = FontWeight.ExtraBold,
+                color = MaterialTheme.colorScheme.onSurface
+            )
         }
-        Box(
-            modifier = Modifier
-                .size(48.dp)
-                .background(MaterialTheme.colorScheme.surface, CircleShape)
-                .border(1.dp, MaterialTheme.colorScheme.outlineVariant, CircleShape)
-                .clickable { navController.navigate(Screen.Profile.route) },
-            contentAlignment = Alignment.Center
+        Card(
+            shape = CircleShape,
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+            modifier = Modifier.clickable(
+                indication = null,
+                interactionSource = remember { MutableInteractionSource() }
+            ) { navController.navigate(Screen.Profile.route) }
         ) {
-            Icon(Icons.Default.Person, contentDescription = "Profile", tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(24.dp))
+            Icon(Icons.Default.Person, contentDescription = "User Profile", modifier = Modifier.size(56.dp).padding(12.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+fun SosCard(
+    sosViewModel: SosViewModel,
+    permissionsGranted: Boolean,
+    onRequestPermissions: () -> Unit,
+    snackbarHostState: SnackbarHostState
+) {
+    val haptic = LocalHapticFeedback.current
+    val scope = rememberCoroutineScope()
+
+    Card(
+        shape = RoundedCornerShape(16.dp),
+        colors = CardDefaults.cardColors(containerColor = AlertDestructive.copy(alpha = 0.15f)),
+        border = BorderStroke(1.dp, AlertDestructive.copy(alpha = 0.5f)),
+        modifier = Modifier.combinedClickable(
+            indication = null,
+            interactionSource = remember { MutableInteractionSource() },
+            onClick = { /* No action on simple click */ },
+            onLongClick = {
+                if (permissionsGranted) {
+                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                    sosViewModel.manuallyTriggerSos()
+                } else {
+                    scope.launch {
+                        snackbarHostState.showSnackbar("SOS requires permissions. Please enable them in App Settings.", duration = SnackbarDuration.Long)
+                    }
+                    onRequestPermissions()
+                }
+            }
+        )
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(12.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                Box(
+                    modifier = Modifier.size(36.dp).background(AlertDestructive, CircleShape),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(Icons.Default.Warning, contentDescription = "SOS", modifier = Modifier.size(20.dp), tint = Color.White)
+                }
+                Column {
+                    Text("Emergency SOS", fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleMedium, color = AlertDestructive)
+                    Text("Tap and hold in case of an emergency", style = MaterialTheme.typography.labelSmall, color = AlertDestructive.copy(alpha = 0.8f))
+                }
+            }
+            Icon(Icons.Rounded.ChevronRight, contentDescription = null, tint = AlertDestructive.copy(alpha = 0.5f))
         }
     }
 }
 
 @Composable
-fun MaintenanceItemCard(navController: NavController, title: String, subtitle: String, icon: ImageVector) {
+fun StartRideCard(
+    navController: NavController,
+    dashboardViewModel: DashboardViewModel,
+    permissionsGranted: Boolean,
+    onRequestPermissions: () -> Unit,
+    snackbarHostState: SnackbarHostState
+) {
+    val isRideActive by dashboardViewModel.isRideActive.collectAsState()
+    val liveStats: RideSessionManager.LiveRideStats? by dashboardViewModel.liveRideStats.collectAsState()
+    val liveDurationString by dashboardViewModel.liveDuration.collectAsState()
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+
+    val containerColor = if (isRideActive) Color(0xFF4ADE80) else AccentPrimary
+
     Card(
-        modifier = Modifier.fillMaxWidth().clickable { navController.navigate(Screen.Maintenance.route) },
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        shape = RoundedCornerShape(12.dp)
-    ) {
-        Row(
-            modifier = Modifier.padding(16.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(16.dp)
-        ) {
-            Box(
-                modifier = Modifier.size(40.dp).background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f), RoundedCornerShape(10.dp)),
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(imageVector = icon, contentDescription = title, tint = AccentPrimary, modifier = Modifier.size(20.dp))
+        shape = RoundedCornerShape(24.dp),
+        colors = CardDefaults.cardColors(containerColor = containerColor),
+        elevation = CardDefaults.cardElevation(defaultElevation = 8.dp),
+        modifier = Modifier.clickable {
+            if (permissionsGranted) {
+                if (isRideActive) dashboardViewModel.stopRide(context)
+                else {
+                    dashboardViewModel.checkOverlayPermission()
+                    if (dashboardViewModel.hasOverlayPermission.value) dashboardViewModel.startRide(context)
+                    else {
+                        scope.launch {
+                            snackbarHostState.showSnackbar("Display overlay permission is required.", actionLabel = "Enable").let {
+                                if (it == SnackbarResult.ActionPerformed) {
+                                    val intent = Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:${context.packageName}"))
+                                    context.startActivity(intent)
+                                }
+                            }
+                        }
+                    }
+                }
+            } else {
+                scope.launch { snackbarHostState.showSnackbar("Location permissions required.") }
+                onRequestPermissions()
             }
-            Column(modifier = Modifier.weight(1f)) {
-                Text(text = title, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurface)
-                Text(text = subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
-            Icon(Icons.Rounded.ChevronRight, contentDescription = "View Details", tint = MaterialTheme.colorScheme.onSurfaceVariant)
         }
+    ) {
+        Column(
+            modifier = Modifier.fillMaxWidth().padding(20.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column {
+                    Text(
+                        text = if (isRideActive) "Ride in Progress" else "Start New Ride",
+                        fontWeight = FontWeight.Black,
+                        fontSize = 24.sp,
+                        color = Color.Black
+                    )
+                    Text(
+                        text = if (isRideActive) "Tap to stop ride" else "GPS Tracking & Fall Detection",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.Medium,
+                        color = Color.Black.copy(alpha = 0.8f)
+                    )
+                }
+                Box(
+                    modifier = Modifier.size(56.dp).background(Color.Black, CircleShape),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = if (isRideActive) Icons.Default.Stop else Icons.Default.PlayArrow,
+                        contentDescription = null,
+                        tint = containerColor,
+                        modifier = Modifier.size(32.dp)
+                    )
+                }
+            }
+
+            if (isRideActive) {
+                HorizontalDivider(color = Color.Black.copy(alpha = 0.2f))
+                Row(modifier = Modifier.fillMaxWidth()) {
+                    LiveStatItem(label = "Time", value = liveDurationString, modifier = Modifier.weight(1f))
+                    val currentDist = liveStats?.distanceKm ?: 0.0
+                    LiveStatItem(label = "Distance", value = String.format(Locale.US, "%.1f km", currentDist), modifier = Modifier.weight(1f))
+                    val currentSpeed = liveStats?.currentSpeedKmh ?: 0f
+                    LiveStatItem(label = "Speed", value = "${currentSpeed.toInt()} km/h", modifier = Modifier.weight(1f))
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun LiveStatItem(label: String, value: String, modifier: Modifier = Modifier) {
+    Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = modifier) {
+        Text(
+            text = value,
+            fontWeight = FontWeight.Bold,
+            style = MaterialTheme.typography.bodyMedium.copy(fontFeatureSettings = "tnum"),
+            color = Color.Black
+        )
+        Text(text = label, style = MaterialTheme.typography.labelSmall, color = Color.Black.copy(alpha = 0.6f))
     }
 }
 
@@ -897,20 +1108,15 @@ fun CrashDetectedCountdownUI(innerPadding: PaddingValues, countdownSeconds: Int,
         verticalArrangement = Arrangement.Center,
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
-        Icon(Icons.Rounded.Warning, contentDescription = null, modifier = Modifier.size(80.dp), tint = Color.White)
+        Icon(Icons.Default.Warning, contentDescription = "Warning", modifier = Modifier.size(80.dp), tint = Color.White)
         Spacer(modifier = Modifier.height(24.dp))
-        Text("Fall Detected!", style = MaterialTheme.typography.displaySmall, fontWeight = FontWeight.Bold, color = Color.White)
+        Text("Fall Detected!", style = MaterialTheme.typography.displaySmall, fontWeight = FontWeight.Bold, color = Color.White, textAlign = TextAlign.Center)
         Spacer(modifier = Modifier.height(8.dp))
         Text("Sending SOS alert to emergency contacts in...", style = MaterialTheme.typography.bodyLarge, color = Color.White, textAlign = TextAlign.Center)
         Spacer(modifier = Modifier.height(32.dp))
         Text("$countdownSeconds", style = MaterialTheme.typography.displayLarge, fontWeight = FontWeight.Bold, color = Color.White)
         Spacer(modifier = Modifier.height(32.dp))
-        Button(
-            onClick = onCancel,
-            shape = RoundedCornerShape(16.dp),
-            colors = ButtonDefaults.buttonColors(containerColor = Color.White),
-            modifier = Modifier.fillMaxWidth().height(60.dp)
-        ) {
+        Button(onClick = onCancel, shape = RoundedCornerShape(16.dp), colors = ButtonDefaults.buttonColors(containerColor = Color.White), modifier = Modifier.fillMaxWidth().height(60.dp)) {
             Text("I'm OK, Cancel SOS", color = AlertDestructive, fontWeight = FontWeight.Bold, fontSize = 18.sp)
         }
     }
@@ -922,32 +1128,20 @@ fun FabMenu(isExpanded: Boolean, onToggle: () -> Unit, navController: NavControl
 
     Box(modifier = Modifier.fillMaxSize()) {
         AnimatedVisibility(visible = isExpanded, enter = fadeIn(), exit = fadeOut()) {
-            Surface(modifier = Modifier.fillMaxSize().clickable { onToggle() }, color = MaterialTheme.colorScheme.scrim.copy(alpha = 0.6f)) {}
+            Surface(modifier = Modifier.fillMaxSize().clickable { onToggle() }, color = Color.Black.copy(alpha = 0.6f)) {}
         }
 
-        Column(
-            modifier = Modifier.align(Alignment.BottomEnd).padding(end = 16.dp, bottom = 96.dp),
-            horizontalAlignment = Alignment.End,
-            verticalArrangement = Arrangement.spacedBy(16.dp)
-        ) {
-            AnimatedVisibility(
-                visible = isExpanded,
-                enter = fadeIn() + slideInVertically { it },
-                exit = fadeOut() + slideOutVertically { it }
-            ) {
-                Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(16.dp)) {
-                    SmallFabWithLabel(Icons.Default.LocalGasStation, "Add Fuel") { showAddFuelDialog(); onMenuClosed() }
-                    SmallFabWithLabel(Icons.Default.AddShoppingCart, "Add Expense") { showAddExpenseDialog(); onMenuClosed() }
-                    SmallFabWithLabel(Icons.Default.Build, "Add Service") { navController.navigate(Screen.AddTask.route); onMenuClosed() }
+        Column(modifier = Modifier.align(Alignment.BottomEnd).padding(end = 16.dp, bottom = 96.dp), horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            AnimatedVisibility(visible = isExpanded, enter = fadeIn() + slideInVertically { it }, exit = fadeOut() + slideOutVertically { it }) {
+                Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    SmallFabWithLabel(icon = Icons.Default.LocalGasStation, label = "Add Fuel", onClick = { showAddFuelDialog(); onMenuClosed() })
+                    SmallFabWithLabel(icon = Icons.Default.AddShoppingCart, label = "Add Expense", onClick = { showAddExpenseDialog(); onMenuClosed() })
+                    SmallFabWithLabel(icon = Icons.Default.Build, label = "Add Service", onClick = { navController.navigate(Screen.AddTask.route); onMenuClosed() })
                 }
             }
 
-            FloatingActionButton(
-                onClick = onToggle,
-                containerColor = AccentPrimary,
-                shape = RoundedCornerShape(16.dp)
-            ) {
-                Icon(Icons.Default.Add, contentDescription = "Menu", tint = Color.Black, modifier = Modifier.rotate(fabIconRotation).size(32.dp))
+            FloatingActionButton(onClick = onToggle, containerColor = AccentPrimary) {
+                Icon(Icons.Default.Add, contentDescription = "Toggle Menu", modifier = Modifier.rotate(fabIconRotation), tint = Color.Black)
             }
         }
     }
@@ -955,8 +1149,10 @@ fun FabMenu(isExpanded: Boolean, onToggle: () -> Unit, navController: NavControl
 
 @Composable
 fun SmallFabWithLabel(icon: ImageVector, label: String, onClick: () -> Unit) {
-    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-        Text(text = label, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurface)
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Card(shape = RoundedCornerShape(8.dp), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
+            Text(text = label, modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp), color = MaterialTheme.colorScheme.onSurface)
+        }
         SmallFloatingActionButton(onClick = onClick, shape = CircleShape, containerColor = MaterialTheme.colorScheme.surface) {
             Icon(icon, contentDescription = label, tint = AccentPrimary)
         }
@@ -967,18 +1163,39 @@ fun SmallFabWithLabel(icon: ImageVector, label: String, onClick: () -> Unit) {
 fun PermissionPermanentlyDeniedDialog(onDismiss: () -> Unit) {
     val context = LocalContext.current
     AlertDialog(
+        containerColor = MaterialTheme.colorScheme.surface,
         onDismissRequest = onDismiss,
         title = { Text("Permissions Required", color = MaterialTheme.colorScheme.onSurface) },
-        text = { Text("SOS and Ride Tracking features require permissions that have been permanently denied.", color = MaterialTheme.colorScheme.onSurfaceVariant) },
+        text = { Text("SOS and Ride Tracking features require permissions that have been permanently denied. Please go to app settings to enable them.", color = MaterialTheme.colorScheme.onSurfaceVariant) },
         confirmButton = {
             TextButton(onClick = {
                 val intent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS)
-                intent.data = Uri.fromParts("package", context.packageName, null)
+                val uri = Uri.fromParts("package", context.packageName, null)
+                intent.data = uri
                 context.startActivity(intent)
                 onDismiss()
             }) { Text("Open Settings", color = AccentPrimary) }
         },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel", color = MaterialTheme.colorScheme.onSurfaceVariant) } },
-        containerColor = MaterialTheme.colorScheme.surface
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel", color = MaterialTheme.colorScheme.onSurfaceVariant) } }
     )
+}
+
+@Composable
+fun MaintenanceItemCard(navController: NavController, title: String, subtitle: String, icon: ImageVector) {
+    Card(
+        modifier = Modifier.fillMaxWidth().clickable { navController.navigate(Screen.Maintenance.route) },
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+    ) {
+        Row(modifier = Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+            Box(modifier = Modifier.background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f), RoundedCornerShape(10.dp)).padding(8.dp)) {
+                Icon(imageVector = icon, contentDescription = title, tint = AccentPrimary)
+            }
+            Column(modifier = Modifier.weight(1f)) {
+                Text(text = title, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurface)
+                Text(text = subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            Icon(Icons.Default.ChevronRight, contentDescription = "View Details", tint = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+    }
 }

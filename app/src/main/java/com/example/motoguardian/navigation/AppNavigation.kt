@@ -239,7 +239,10 @@ fun AppNavHost(sosViewModel: SosViewModel) {
                 arguments = listOf(navArgument("type") { type = NavType.StringType; defaultValue = "all" })
             ) { backStackEntry ->
                 val type = backStackEntry.arguments?.getString("type") ?: "all"
-                SavedRidesScreen(navController, savedRidesViewModel, type)
+                SavedRidesScreen(
+                    navController = navController,
+                    viewType = type // <--- Explicitly naming it fixes the crash!
+                )
             }
         }
     }
