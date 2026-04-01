@@ -8,6 +8,7 @@ import com.example.motoguardian.core.location.LocationProvider
 import com.example.motoguardian.core.repository.RideSessionRepository
 import com.example.motoguardian.core.ride.RideSessionManager
 import com.example.motoguardian.core.ride.TripClassifier
+import com.example.motoguardian.core.sensors.SensorDataManager
 import com.example.motoguardian.features.maintenance.MaintenanceRepository
 import com.example.motoguardian.features.mileageexpense.MileageExpenseRepository
 import com.example.motoguardian.features.sos.SosViewModel
@@ -18,7 +19,6 @@ class DashboardViewModelFactory(
 ) : ViewModelProvider.Factory {
     override fun <T : ViewModel> create(modelClass: Class<T>): T {
         if (modelClass.isAssignableFrom(DashboardViewModel::class.java)) {
-            // ── Existing (untouched) ──────────────────────────────
             val db = AppDatabase.getDatabase(application)
             val mileageExpenseRepository = MileageExpenseRepository(
                 db.fuelLogDao(),
@@ -29,17 +29,19 @@ class DashboardViewModelFactory(
                 db.maintenanceDao()
             )
 
-            // ── New: build ride session dependencies ──────────────
             val locationProvider = LocationProvider(application.applicationContext)
             val rideSessionRepository = RideSessionRepository(
                 db.rideSessionDao(),
                 db.fuelLogDao()
             )
             val tripClassifier = TripClassifier()
+            val sensorDataManager = SensorDataManager(application.applicationContext) // NEW: Instantiate Sensors
+
             val rideSessionManager = RideSessionManager(
                 locationProvider = locationProvider,
                 repository = rideSessionRepository,
-                classifier = tripClassifier
+                classifier = tripClassifier,
+                sensorDataManager = sensorDataManager // NEW: Inject into Manager
             )
 
             @Suppress("UNCHECKED_CAST")
@@ -48,7 +50,7 @@ class DashboardViewModelFactory(
                 sosViewModel = sosViewModel,
                 mileageExpenseRepository = mileageExpenseRepository,
                 maintenanceRepository = maintenanceRepository,
-                sessionManager = rideSessionManager       // ← new
+                sessionManager = rideSessionManager
             ) as T
         }
         throw IllegalArgumentException("Unknown ViewModel class")

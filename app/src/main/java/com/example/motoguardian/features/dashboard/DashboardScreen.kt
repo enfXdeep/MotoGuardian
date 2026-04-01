@@ -93,6 +93,8 @@ fun DashboardScreen(
     val snackbarHostState = remember { SnackbarHostState() }
     var dialogType by remember { mutableStateOf<DialogType?>(null) }
 
+    var showHudMode by remember { mutableStateOf(false) }
+
     val fuelLogFormState by mileageExpenseViewModel.fuelLogFormState.collectAsState()
     val expenseFormState by mileageExpenseViewModel.expenseFormState.collectAsState()
     val isFuelLogFormValid by mileageExpenseViewModel.isFuelLogFormValid.collectAsState()
@@ -104,7 +106,6 @@ fun DashboardScreen(
     val rideState by dashboardViewModel.rideState.collectAsState()
     val currentOdometer by maintenanceViewModel.latestOdometerValue.collectAsState()
 
-    // RESTORED: Advanced Architecture States for the Interactive Hub
     val gamification by dashboardViewModel.gamificationState.collectAsState()
     val healthReport by dashboardViewModel.healthReportState.collectAsState()
     val ecoSavingsResult by mileageExpenseViewModel.ecoSavingsResult.collectAsState()
@@ -249,7 +250,8 @@ fun DashboardScreen(
                     ecoSavingsResult = ecoSavingsResult,
                     permissionsGranted = permissionsGranted,
                     onRequestPermissions = { permissionsLauncher.launch(requiredPermissions.toTypedArray()) },
-                    snackbarHostState = snackbarHostState
+                    snackbarHostState = snackbarHostState,
+                    onOpenHud = { showHudMode = true }
                 )
             }
         }
@@ -266,7 +268,6 @@ fun DashboardScreen(
             showAddExpenseDialog = { dialogType = DialogType.EXPENSE }
         )
 
-        // RESTORED: Ride Summary Post-Ride Dialog
         if (rideState is RideSessionManager.RideState.Completed) {
             val session = (rideState as RideSessionManager.RideState.Completed).session
             PostRideSummaryDialog(
@@ -276,6 +277,13 @@ fun DashboardScreen(
                 onSave = { manualDist, newOdo ->
                     dashboardViewModel.saveFinalRideSession(session, manualDist, newOdo)
                 }
+            )
+        }
+
+        if (showHudMode) {
+            HudScreenOverlay(
+                dashboardViewModel = dashboardViewModel,
+                onClose = { showHudMode = false }
             )
         }
     }
@@ -299,7 +307,6 @@ fun PostRideSummaryDialog(
             modifier = Modifier.fillMaxWidth()
         ) {
             Column {
-                // Header
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -335,9 +342,7 @@ fun PostRideSummaryDialog(
 
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
 
-                // Content
                 Column(modifier = Modifier.padding(20.dp)) {
-                    // Top Stats (Distance & Time)
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -380,9 +385,7 @@ fun PostRideSummaryDialog(
 
                     Spacer(modifier = Modifier.height(12.dp))
 
-                    // Secondary Stats Grid
                     Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                        // Avg Speed
                         Row(
                             modifier = Modifier
                                 .weight(1f)
@@ -406,7 +409,6 @@ fun PostRideSummaryDialog(
                             }
                         }
 
-                        // Top Speed
                         Row(
                             modifier = Modifier
                                 .weight(1f)
@@ -431,7 +433,6 @@ fun PostRideSummaryDialog(
                         }
                     }
 
-                    // Alerts
                     if (session.harshAccelerationCount > 0) {
                         Spacer(modifier = Modifier.height(12.dp))
                         Row(
@@ -455,7 +456,6 @@ fun PostRideSummaryDialog(
                     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                     Spacer(modifier = Modifier.height(20.dp))
 
-                    // Odometer Checkbox
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -467,7 +467,6 @@ fun PostRideSummaryDialog(
                         verticalAlignment = Alignment.Top,
                         horizontalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
-                        // Custom Checkbox
                         val checkboxBg = if (overrideOdo) AccentPrimary else MaterialTheme.colorScheme.surfaceVariant
                         val checkboxBorder = if (overrideOdo) AccentPrimary else MaterialTheme.colorScheme.outlineVariant
                         val checkTint = if (overrideOdo) Color.Black else Color.Transparent
@@ -506,7 +505,6 @@ fun PostRideSummaryDialog(
 
                     Spacer(modifier = Modifier.height(24.dp))
 
-                    // Actions
                     Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                         OutlinedButton(
                             onClick = onDismiss,
@@ -553,7 +551,8 @@ fun DashboardContent(
     ecoSavingsResult: FuelIntelligenceManager.EcoSavingsResult?,
     permissionsGranted: Boolean,
     onRequestPermissions: () -> Unit,
-    snackbarHostState: SnackbarHostState
+    snackbarHostState: SnackbarHostState,
+    onOpenHud: () -> Unit
 ) {
     val upcomingTasks by maintenanceViewModel.dashboardPendingTasks.collectAsState()
     val averageMileage by dashboardViewModel.averageMileage.collectAsState()
@@ -568,9 +567,8 @@ fun DashboardContent(
     ) {
         item { DashboardHeader(navController) }
         item { SosCard(sosViewModel, permissionsGranted, onRequestPermissions, snackbarHostState) }
-        item { StartRideCard(navController, dashboardViewModel, permissionsGranted, onRequestPermissions, snackbarHostState) }
+        item { StartRideCard(navController, dashboardViewModel, permissionsGranted, onRequestPermissions, snackbarHostState, onOpenHud) }
 
-        // RESTORED: The Interactive Hub
         item {
             InteractiveHubCard(
                 upcomingTasksCount = upcomingTasks.size,
@@ -638,8 +636,6 @@ fun DashboardContent(
         }
     }
 }
-
-// --- RESTORED COMPONENTS START HERE ---
 
 @Composable
 fun InteractiveHubCard(
@@ -1001,33 +997,36 @@ fun StartRideCard(
     dashboardViewModel: DashboardViewModel,
     permissionsGranted: Boolean,
     onRequestPermissions: () -> Unit,
-    snackbarHostState: SnackbarHostState
+    snackbarHostState: SnackbarHostState,
+    onOpenHud: () -> Unit
 ) {
     val isRideActive by dashboardViewModel.isRideActive.collectAsState()
+    val isRidePaused by dashboardViewModel.isRidePaused.collectAsState()
     val liveStats: RideSessionManager.LiveRideStats? by dashboardViewModel.liveRideStats.collectAsState()
     val liveDurationString by dashboardViewModel.liveDuration.collectAsState()
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
-    val containerColor = if (isRideActive) Color(0xFF4ADE80) else AccentPrimary
+    val containerColor = when {
+        isRidePaused -> Color(0xFFFFB74D) // Amber for Paused
+        isRideActive -> Color(0xFF4ADE80) // Green for Active
+        else -> AccentPrimary
+    }
 
     Card(
         shape = RoundedCornerShape(24.dp),
         colors = CardDefaults.cardColors(containerColor = containerColor),
         elevation = CardDefaults.cardElevation(defaultElevation = 8.dp),
-        modifier = Modifier.clickable {
+        modifier = Modifier.clickable(enabled = !isRideActive && !isRidePaused) {
             if (permissionsGranted) {
-                if (isRideActive) dashboardViewModel.stopRide(context)
+                dashboardViewModel.checkOverlayPermission()
+                if (dashboardViewModel.hasOverlayPermission.value) dashboardViewModel.startRide(context)
                 else {
-                    dashboardViewModel.checkOverlayPermission()
-                    if (dashboardViewModel.hasOverlayPermission.value) dashboardViewModel.startRide(context)
-                    else {
-                        scope.launch {
-                            snackbarHostState.showSnackbar("Display overlay permission is required.", actionLabel = "Enable").let {
-                                if (it == SnackbarResult.ActionPerformed) {
-                                    val intent = Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:${context.packageName}"))
-                                    context.startActivity(intent)
-                                }
+                    scope.launch {
+                        snackbarHostState.showSnackbar("Display overlay permission is required.", actionLabel = "Enable").let {
+                            if (it == SnackbarResult.ActionPerformed) {
+                                val intent = Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:${context.packageName}"))
+                                context.startActivity(intent)
                             }
                         }
                     }
@@ -1047,41 +1046,135 @@ fun StartRideCard(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Column {
+                Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = if (isRideActive) "Ride in Progress" else "Start New Ride",
+                        text = when {
+                            isRidePaused -> "Ride Paused"
+                            isRideActive -> "Ride in Progress"
+                            else -> "Start New Ride"
+                        },
                         fontWeight = FontWeight.Black,
-                        fontSize = 24.sp,
-                        color = Color.Black
+                        fontSize = 22.sp,
+                        color = Color.Black,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                     Text(
-                        text = if (isRideActive) "Tap to stop ride" else "GPS Tracking & Fall Detection",
+                        text = when {
+                            isRidePaused -> "Tracking suspended"
+                            isRideActive -> "Tracking active"
+                            else -> "GPS Tracking & Fall Detection"
+                        },
                         style = MaterialTheme.typography.labelMedium,
                         fontWeight = FontWeight.Medium,
-                        color = Color.Black.copy(alpha = 0.8f)
+                        color = Color.Black.copy(alpha = 0.8f),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
-                Box(
-                    modifier = Modifier.size(56.dp).background(Color.Black, CircleShape),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector = if (isRideActive) Icons.Default.Stop else Icons.Default.PlayArrow,
-                        contentDescription = null,
-                        tint = containerColor,
-                        modifier = Modifier.size(32.dp)
-                    )
+
+                Spacer(modifier = Modifier.width(8.dp))
+
+                if (isRideActive || isRidePaused) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+
+                        Box(
+                            modifier = Modifier
+                                .requiredSize(48.dp)
+                                .background(Color.Black.copy(alpha = 0.1f), CircleShape)
+                                .border(2.dp, Color.Black, CircleShape)
+                                .clip(CircleShape)
+                                .clickable { onOpenHud() },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Fullscreen,
+                                contentDescription = "HUD Mode",
+                                tint = Color.Black,
+                                modifier = Modifier.size(24.dp)
+                            )
+                        }
+
+                        Box(
+                            modifier = Modifier
+                                .requiredSize(48.dp)
+                                .background(Color.Black.copy(alpha = 0.1f), CircleShape)
+                                .border(2.dp, Color.Black, CircleShape)
+                                .clip(CircleShape)
+                                .clickable {
+                                    if (isRidePaused) dashboardViewModel.resumeRide()
+                                    else dashboardViewModel.pauseRide()
+                                },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = if (isRidePaused) Icons.Default.PlayArrow else Icons.Default.Pause,
+                                contentDescription = if (isRidePaused) "Resume" else "Pause",
+                                tint = Color.Black,
+                                modifier = Modifier.size(24.dp)
+                            )
+                        }
+
+                        Box(
+                            modifier = Modifier
+                                .requiredSize(48.dp)
+                                .background(Color.Black, CircleShape)
+                                .clip(CircleShape)
+                                .clickable { dashboardViewModel.stopRide(context) },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Stop,
+                                contentDescription = "Stop",
+                                tint = containerColor,
+                                modifier = Modifier.size(24.dp)
+                            )
+                        }
+                    }
+                } else {
+                    Box(
+                        modifier = Modifier
+                            .requiredSize(48.dp)
+                            .background(Color.Black, CircleShape),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.PlayArrow,
+                            contentDescription = "Start",
+                            tint = containerColor,
+                            modifier = Modifier.size(24.dp)
+                        )
+                    }
                 }
             }
 
-            if (isRideActive) {
+            if (isRideActive || isRidePaused) {
                 HorizontalDivider(color = Color.Black.copy(alpha = 0.2f))
-                Row(modifier = Modifier.fillMaxWidth()) {
-                    LiveStatItem(label = "Time", value = liveDurationString, modifier = Modifier.weight(1f))
-                    val currentDist = liveStats?.distanceKm ?: 0.0
-                    LiveStatItem(label = "Distance", value = String.format(Locale.US, "%.1f km", currentDist), modifier = Modifier.weight(1f))
-                    val currentSpeed = liveStats?.currentSpeedKmh ?: 0f
-                    LiveStatItem(label = "Speed", value = "${currentSpeed.toInt()} km/h", modifier = Modifier.weight(1f))
+
+                // FIX: Column wrapper handles the precise spacing (12.dp) without applying the parent's massive gap!
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Row(modifier = Modifier.fillMaxWidth()) {
+                        LiveStatItem(label = "Time", value = liveDurationString, modifier = Modifier.weight(1f))
+                        val currentDist = liveStats?.distanceKm ?: 0f
+                        LiveStatItem(label = "Distance", value = String.format(Locale.US, "%.1f km", currentDist), modifier = Modifier.weight(1f))
+                        val currentSpeed = liveStats?.currentSpeedKmh ?: 0f
+                        LiveStatItem(label = "Speed", value = "${currentSpeed.toInt()} km/h", modifier = Modifier.weight(1f))
+                    }
+
+                    val currentStats = liveStats
+                    if (currentStats != null) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .background(Color.Black.copy(alpha = 0.08f), RoundedCornerShape(12.dp))
+                                .padding(12.dp),
+                            horizontalArrangement = Arrangement.SpaceEvenly
+                        ) {
+                            LiveStatItem(label = "Accels", value = "${currentStats.harshAccelCount}", modifier = Modifier.weight(1f))
+                            LiveStatItem(label = "Brakes", value = "${currentStats.harshBrakeCount}", modifier = Modifier.weight(1f))
+                            LiveStatItem(label = "Road", value = currentStats.roadQuality, modifier = Modifier.weight(1f))
+                        }
+                    }
                 }
             }
         }

@@ -61,6 +61,13 @@
         <service
             android:name=".core.services.SosForegroundService"
             android:foregroundServiceType="location|remoteMessaging" />
+
+        <!-- NEW: Foreground Tracking Service -->
+        <service
+            android:name=".core.services.RideTrackingService"
+            android:foregroundServiceType="location"
+            android:exported="false" />
+
     </application>
 
 </manifest>
