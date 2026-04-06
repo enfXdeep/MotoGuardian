@@ -15,10 +15,12 @@ import com.example.motoguardian.core.datastore.EmergencyContactRepository
 import com.example.motoguardian.core.gamification.GamificationEngine
 import com.example.motoguardian.core.health.HealthMonitoringEngine
 import com.example.motoguardian.core.repository.GlobalOdometerRepository
+import com.example.motoguardian.core.ride.RideDataBridge
 import com.example.motoguardian.core.ride.RideSessionManager
 import com.example.motoguardian.core.services.FloatingSosService
 import com.example.motoguardian.core.services.RideTrackingService
 import com.example.motoguardian.features.maintenance.MaintenanceRepository
+import com.example.motoguardian.features.mileageexpense.FuelIntelligenceManager
 import com.example.motoguardian.features.mileageexpense.MileageExpenseRepository
 import com.example.motoguardian.features.sos.SosViewModel
 import kotlinx.coroutines.Dispatchers
@@ -71,16 +73,17 @@ class DashboardViewModel(
     val liveDuration: StateFlow<String> = _liveDurationMillis.map { formatDuration(it) }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), "0:00:00")
 
-    val averageMileage: StateFlow<String> = fuelLogDao.getAllFuelLogs()
-        .map { fuelLogs: List<FuelLog> ->
-            val fullTankLogs = fuelLogs.filter { it.isFullTank }.sortedByDescending { it.date }
-            if (fullTankLogs.size < 2) return@map "-- km/l"
-            val recent = fullTankLogs[0]
-            val prev = fullTankLogs[1]
-            val distance = recent.odometerReading - prev.odometerReading
-            if (distance > 0 && recent.fuelAdded > 0) {
-                String.format(java.util.Locale.US, "%.1f km/l", distance / recent.fuelAdded)
-            } else "-- km/l"
+    // --- FIXED DASHBOARD AVERAGE MILEAGE MATH ---
+    val averageMileage: StateFlow<String> = fuelLogDao.getAllFuelLogsWithSession()
+        .map { logsWithSession ->
+            val validTrips = FuelIntelligenceManager.getValidTrips(logsWithSession)
+            val profile = FuelIntelligenceManager.VehicleLearningEngine().learn(validTrips)
+
+            if (profile != null && profile.baselineMileage > 0) {
+                String.format(java.util.Locale.US, "%.1f km/l", profile.baselineMileage)
+            } else {
+                "-- km/l"
+            }
         }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), "-- km/l")
 
@@ -95,6 +98,23 @@ class DashboardViewModel(
     val healthReportState: StateFlow<HealthMonitoringEngine.HealthReport?> = fuelLogDao.getAllFuelLogs()
         .map { logs: List<FuelLog> -> HealthMonitoringEngine.calculate(logs) }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
+
+    init {
+        viewModelScope.launch {
+            sessionManager.liveStats.collect { RideDataBridge.liveStats.value = it }
+        }
+        viewModelScope.launch {
+            sessionManager.rideState.collect {
+                RideDataBridge.isRidePaused.value = it is RideSessionManager.RideState.Paused
+            }
+        }
+
+        // Connect actions for Lock Screen HUD and Floating widgets
+        RideDataBridge.pauseRideAction = { pauseRide() }
+        RideDataBridge.resumeRideAction = { resumeRide() }
+        RideDataBridge.stopRideAction = { stopRide(getApplication()) }
+        RideDataBridge.triggerSosAction = { sosViewModel.manuallyTriggerSos() }
+    }
 
     fun checkOverlayPermission() {
         _hasOverlayPermission.value = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
@@ -139,7 +159,7 @@ class DashboardViewModel(
         val sosIntent = Intent(context, FloatingSosService::class.java)
         context.startService(sosIntent)
 
-        // 2. NEW: Start the Foreground Tracking Service
+        // 2. Start the Foreground Tracking Service
         val trackingIntent = Intent(context, RideTrackingService::class.java).apply {
             action = RideTrackingService.ACTION_START
         }
@@ -169,7 +189,7 @@ class DashboardViewModel(
         val sosIntent = Intent(context, FloatingSosService::class.java)
         context.stopService(sosIntent)
 
-        // 2. NEW: Stop the Foreground Tracking Service
+        // 2. Stop the Foreground Tracking Service
         val trackingIntent = Intent(context, RideTrackingService::class.java).apply {
             action = RideTrackingService.ACTION_STOP
         }

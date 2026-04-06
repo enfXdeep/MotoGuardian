@@ -1,9 +1,11 @@
 package com.example.motoguardian.features.mileageexpense
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -49,6 +51,7 @@ fun FuelMonitorScreen(
     val isDescriptionError by viewModel.isDescriptionError.collectAsState()
 
     val editingItem by viewModel.editingItem.collectAsState()
+    val itemToDelete by viewModel.itemToDelete.collectAsState()
     var showAddDialog by remember { mutableStateOf(false) }
 
     val scrollState = rememberScrollState()
@@ -82,6 +85,26 @@ fun FuelMonitorScreen(
             isCostPerLitreError = isCostPerLitreError,
             isDescriptionError = isDescriptionError,
             isFuelLogFormValid = isFuelLogFormValid
+        )
+    }
+
+    if (itemToDelete != null) {
+        AlertDialog(
+            containerColor = MaterialTheme.colorScheme.surface,
+            titleContentColor = MaterialTheme.colorScheme.onSurface,
+            textContentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+            onDismissRequest = { viewModel.onDismissDeleteDialog() },
+            title = { Text("Delete Entry?") },
+            text = { Text("Are you sure you want to permanently delete this fuel log? This action cannot be undone.") },
+            confirmButton = {
+                TextButton(
+                    onClick = { viewModel.confirmDeleteItem() },
+                    colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error)
+                ) { Text("Delete") }
+            },
+            dismissButton = {
+                TextButton(onClick = { viewModel.onDismissDeleteDialog() }) { Text("Cancel", color = MaterialTheme.colorScheme.onSurface) }
+            }
         )
     }
 
@@ -167,6 +190,11 @@ fun FuelMonitorScreen(
                     fontWeight = FontWeight.Bold,
                     color = MaterialTheme.colorScheme.onSurface
                 )
+                Text(
+                    text = "Long press to delete",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
             }
 
             if (recentLogs.isEmpty()) {
@@ -177,7 +205,8 @@ fun FuelMonitorScreen(
                 recentLogs.take(5).forEach { log ->
                     RecentLogItem(
                         log = log,
-                        onClick = { viewModel.onEditItemSelected(DisplayableLogItem.Fuel(log)) }
+                        onClick = { viewModel.onEditItemSelected(DisplayableLogItem.Fuel(log)) },
+                        onLongClick = { viewModel.onItemDeleteRequest(DisplayableLogItem.Fuel(log)) }
                     )
                 }
             }
@@ -218,7 +247,7 @@ private fun RiderLearningProfileSection(profile: FuelIntelligenceManager.Vehicle
                         trackColor = AccentPrimary.copy(alpha = 0.2f),
                         strokeWidth = 6.dp,
                         strokeCap = StrokeCap.Round,
-                        modifier = Modifier.fillMaxSize() // Fix: Expanding the circle so text fits inside
+                        modifier = Modifier.fillMaxSize()
                     )
                     Column(
                         horizontalAlignment = Alignment.CenterHorizontally,
@@ -546,10 +575,12 @@ private fun FuelHeader(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun RecentLogItem(
     log: FuelLog,
-    onClick: () -> Unit
+    onClick: () -> Unit,
+    onLongClick: () -> Unit
 ) {
     val dateFormatter = SimpleDateFormat("MMM dd, hh:mm a", Locale.getDefault())
     val numberFormatter = NumberFormat.getNumberInstance(Locale.getDefault())
@@ -558,7 +589,10 @@ private fun RecentLogItem(
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = 16.dp, vertical = 6.dp)
-            .clickable { onClick() },
+            .combinedClickable(
+                onClick = onClick,
+                onLongClick = onLongClick
+            ),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
         shape = RoundedCornerShape(16.dp)

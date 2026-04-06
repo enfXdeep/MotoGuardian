@@ -45,6 +45,7 @@
         android:roundIcon="@mipmap/ic_launcher_motoguardian_round"
         android:supportsRtl="true"
         android:theme="@style/Theme.MotoGuardian">
+
         <activity
             android:name=".MainActivity"
             android:exported="true"
@@ -52,7 +53,6 @@
             android:theme="@style/Theme.MotoGuardian">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
-
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
@@ -62,12 +62,24 @@
             android:name=".core.services.SosForegroundService"
             android:foregroundServiceType="location|remoteMessaging" />
 
-        <!-- NEW: Foreground Tracking Service -->
+        <!-- Foreground Tracking Service -->
         <service
             android:name=".core.services.RideTrackingService"
             android:foregroundServiceType="location"
             android:exported="false" />
 
-    </application>
+        <!-- NEW: Lock Screen HUD Activity -->
+        <activity
+            android:name=".features.dashboard.LockScreenHudActivity"
+            android:exported="false"
+            android:showWhenLocked="true"
+            android:turnScreenOn="true"
+            android:theme="@style/Theme.MotoGuardian" />
 
+        <!-- NEW: Floating Dashboard Service -->
+        <service
+            android:name=".core.services.FloatingDashboardService"
+            android:exported="false" />
+
+    </application>
 </manifest>

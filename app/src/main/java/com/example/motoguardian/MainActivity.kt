@@ -37,4 +37,18 @@ class MainActivity : ComponentActivity() {
             sosViewModel.manuallyTriggerSos()
         }
     }
+
+    override fun onUserLeaveHint() {
+        super.onUserLeaveHint()
+        // The user pressed the Home button! If a ride is active, show the floating pill over Maps!
+        if (com.example.motoguardian.core.ride.RideDataBridge.liveStats.value != null) {
+            startService(Intent(this, com.example.motoguardian.core.services.FloatingDashboardService::class.java))
+        }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        // The user returned to the app, kill the floating pill so it doesn't duplicate the UI
+        stopService(Intent(this, com.example.motoguardian.core.services.FloatingDashboardService::class.java))
+    }
 }
