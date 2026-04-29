@@ -1,6 +1,16 @@
 package com.example.motoguardian.features.mileageexpense
 
 import android.app.Application
+import android.content.ContentValues
+import android.content.Context
+import android.content.Intent
+import android.graphics.Paint
+import android.graphics.Typeface
+import android.graphics.pdf.PdfDocument
+import android.os.Build
+import android.os.Environment
+import android.provider.MediaStore
+import android.widget.Toast
 import androidx.datastore.preferences.core.doublePreferencesKey
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
@@ -14,8 +24,11 @@ import com.example.motoguardian.core.datastore.UserPreferences
 import com.example.motoguardian.core.repository.GlobalOdometerRepository
 import com.example.motoguardian.core.repository.RideSessionRepository
 import com.example.motoguardian.features.maintenance.MaintenanceRepository
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
+import java.io.File
+import java.io.FileOutputStream
 import java.text.SimpleDateFormat
 import java.util.*
 import kotlin.math.max
@@ -34,7 +47,18 @@ data class FuelLogFormState(
     val rideSessionId: String? = null
 )
 
-enum class TimeFilter { THIS_MONTH, LAST_6_MONTHS, THIS_YEAR }
+sealed class TimeFilter(val displayName: String) {
+    object ThisMonth : TimeFilter("This Month")
+    object Last3Months : TimeFilter("Last 3 Months")
+    object Last6Months : TimeFilter("Last 6 Months")
+    object ThisYear : TimeFilter("This Year")
+    data class SpecificMonth(val month: Int, val year: Int, val name: String) : TimeFilter(name)
+}
+
+object TimeFilterHelper {
+    val quickRanges = listOf(TimeFilter.ThisMonth, TimeFilter.Last3Months, TimeFilter.Last6Months, TimeFilter.ThisYear)
+}
+
 enum class CategoryFilter { ALL, FUEL, MAINTENANCE, OTHER }
 
 sealed class DisplayableLogItem {
@@ -97,15 +121,46 @@ class MileageExpenseViewModel(application: Application) : AndroidViewModel(appli
     private val dataStore = UserPreferences.getInstance(application)
     private val KEY_TANK_CAPACITY = doublePreferencesKey("tank_capacity")
 
-    // --- Modern UI State ---
+    private val allFuelLogs: Flow<List<FuelLog>> = fuelLogDao.getAllFuelLogs()
+    private val allExpenseEntries: Flow<List<ExpenseEntry>> = expenseEntryDao.getAllExpenseEntries()
+
+    val availableMonths: StateFlow<List<TimeFilter.SpecificMonth>> = combine(allFuelLogs, allExpenseEntries) { fuels, expenses ->
+        val allDates = fuels.map { it.date } + expenses.map { it.date }
+        if (allDates.isEmpty()) return@combine emptyList()
+
+        val calendar = Calendar.getInstance()
+        val currentMonth = calendar.get(Calendar.MONTH)
+        val currentYear = calendar.get(Calendar.YEAR)
+
+        val format = SimpleDateFormat("MMMM yyyy", Locale.getDefault())
+
+        val uniqueMonths = allDates.map { date ->
+            calendar.time = date
+            Pair(calendar.get(Calendar.YEAR), calendar.get(Calendar.MONTH))
+        }.toSet()
+
+        uniqueMonths.mapNotNull { (year, month) ->
+            if (year == currentYear && month == currentMonth) return@mapNotNull null
+
+            calendar.set(Calendar.YEAR, year)
+            calendar.set(Calendar.MONTH, month)
+            calendar.set(Calendar.DAY_OF_MONTH, 1)
+
+            TimeFilter.SpecificMonth(month, year, format.format(calendar.time))
+        }.sortedWith(compareByDescending<TimeFilter.SpecificMonth> { it.year }.thenByDescending { it.month })
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
     private val _dashboardState = MutableStateFlow<FuelIntelligenceManager.DashboardState?>(null)
     val dashboardState: StateFlow<FuelIntelligenceManager.DashboardState?> = _dashboardState.asStateFlow()
 
-    private val _timeFilter = MutableStateFlow(TimeFilter.THIS_MONTH)
+    private val _timeFilter = MutableStateFlow<TimeFilter>(TimeFilter.ThisMonth)
     val timeFilter: StateFlow<TimeFilter> = _timeFilter.asStateFlow()
 
     private val _categoryFilter = MutableStateFlow(CategoryFilter.ALL)
     val categoryFilter: StateFlow<CategoryFilter> = _categoryFilter.asStateFlow()
+
+    private val _searchQuery = MutableStateFlow("")
+    val searchQuery: StateFlow<String> = _searchQuery.asStateFlow()
 
     private val _fuelLogFormState = MutableStateFlow(FuelLogFormState())
     val fuelLogFormState: StateFlow<FuelLogFormState> = _fuelLogFormState.asStateFlow()
@@ -173,6 +228,10 @@ class MileageExpenseViewModel(application: Application) : AndroidViewModel(appli
         globalOdometerRepository = GlobalOdometerRepository(maintenanceDao)
 
         observeFuelDataForIntelligence()
+    }
+
+    fun onSearchQueryChanged(query: String) {
+        _searchQuery.value = query
     }
 
     fun onFuelLogDialogOpened() {
@@ -363,11 +422,146 @@ class MileageExpenseViewModel(application: Application) : AndroidViewModel(appli
         }
     }
 
-    private val allFuelLogs: Flow<List<FuelLog>> = fuelLogDao.getAllFuelLogs()
-    private val allExpenseEntries: Flow<List<ExpenseEntry>> = expenseEntryDao.getAllExpenseEntries()
+    // --- PDF EXPORT LOGIC ---
+    fun exportToPdf(context: Context) {
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val items = groupedItems.value.flatMap { it.items }.sortedByDescending { it.date }
+
+                val pdfDocument = PdfDocument()
+                val pageInfo = PdfDocument.PageInfo.Builder(595, 842, 1).create()
+                var page = pdfDocument.startPage(pageInfo)
+                var canvas = page.canvas
+
+                val titlePaint = Paint().apply {
+                    typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+                    textSize = 24f
+                    color = android.graphics.Color.BLACK
+                }
+                val subTitlePaint = Paint().apply {
+                    typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+                    textSize = 16f
+                    color = android.graphics.Color.BLACK
+                }
+                val textPaint = Paint().apply {
+                    typeface = Typeface.create(Typeface.DEFAULT, Typeface.NORMAL)
+                    textSize = 14f
+                    color = android.graphics.Color.DKGRAY
+                }
+                val pricePaint = Paint().apply {
+                    typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+                    textSize = 16f
+                    color = android.graphics.Color.parseColor("#4CAF50")
+                }
+                val linePaint = Paint().apply {
+                    color = android.graphics.Color.LTGRAY
+                    strokeWidth = 1f
+                }
+
+                var yPosition = 60f
+                canvas.drawText("MotoGuardian Financial Report", 50f, yPosition, titlePaint)
+                yPosition += 25f
+                canvas.drawText("Generated on: ${SimpleDateFormat("dd MMM yyyy, hh:mm a", Locale.getDefault()).format(Date())}", 50f, yPosition, textPaint)
+                yPosition += 25f
+                canvas.drawLine(50f, yPosition, 545f, yPosition, linePaint)
+                yPosition += 40f
+
+                val dateFormat = SimpleDateFormat("dd MMM yyyy", Locale.getDefault())
+
+                for (item in items) {
+                    if (yPosition > 780f) {
+                        pdfDocument.finishPage(page)
+                        page = pdfDocument.startPage(pageInfo)
+                        canvas = page.canvas
+                        yPosition = 60f
+                    }
+
+                    val dateStr = dateFormat.format(item.date)
+                    val amountStr = String.format(Locale.US, "₹%.2f", item.amount)
+
+                    when (item) {
+                        is DisplayableLogItem.Fuel -> {
+                            canvas.drawText("$dateStr • Fuel Log", 50f, yPosition, subTitlePaint)
+                            canvas.drawText(amountStr, 480f, yPosition, pricePaint)
+                            yPosition += 20f
+                            canvas.drawText("Quantity: ${item.fuelLog.fuelAdded} L  |  Odometer: ${item.fuelLog.odometerReading} km", 50f, yPosition, textPaint)
+                        }
+                        is DisplayableLogItem.Expense -> {
+                            canvas.drawText("$dateStr • ${item.expense.category.name}", 50f, yPosition, subTitlePaint)
+                            canvas.drawText(amountStr, 480f, yPosition, pricePaint)
+                            yPosition += 20f
+                            canvas.drawText("Description: ${item.expense.description}", 50f, yPosition, textPaint)
+                        }
+                    }
+                    yPosition += 20f
+                    canvas.drawLine(50f, yPosition, 545f, yPosition, linePaint)
+                    yPosition += 30f
+                }
+
+                pdfDocument.finishPage(page)
+
+                val fileName = "MotoGuardian_Report_${System.currentTimeMillis()}.pdf"
+
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    val resolver = context.contentResolver
+                    val contentValues = ContentValues().apply {
+                        put(MediaStore.MediaColumns.DISPLAY_NAME, fileName)
+                        put(MediaStore.MediaColumns.MIME_TYPE, "application/pdf")
+                        put(MediaStore.MediaColumns.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS)
+                    }
+                    val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, contentValues)
+                    if (uri != null) {
+                        resolver.openOutputStream(uri)?.use { pdfDocument.writeTo(it) }
+                        launch(Dispatchers.Main) { Toast.makeText(context, "PDF Report saved to Downloads!", Toast.LENGTH_LONG).show() }
+                    }
+                } else {
+                    val downloadsDir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
+                    val file = File(downloadsDir, fileName)
+                    FileOutputStream(file).use { pdfDocument.writeTo(it) }
+                    launch(Dispatchers.Main) { Toast.makeText(context, "PDF Report saved to Downloads!", Toast.LENGTH_LONG).show() }
+                }
+                pdfDocument.close()
+            } catch (e: Exception) {
+                e.printStackTrace()
+                launch(Dispatchers.Main) { Toast.makeText(context, "Failed to generate PDF.", Toast.LENGTH_SHORT).show() }
+            }
+        }
+    }
+
+    fun exportToCsv(context: Context) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val items = groupedItems.value.flatMap { it.items }.sortedByDescending { it.date }
+            val csvBuilder = java.lang.StringBuilder()
+            csvBuilder.append("Date,Type,Category,Description,Amount,Distance\n")
+
+            val dateFormat = SimpleDateFormat("yyyy-MM-dd", Locale.getDefault())
+
+            items.forEach { item ->
+                val dateStr = dateFormat.format(item.date)
+                when (item) {
+                    is DisplayableLogItem.Fuel -> {
+                        val amount = String.format(Locale.US, "%.2f", item.fuelLog.totalCost ?: 0.0)
+                        val odo = String.format(Locale.US, "%.1f", item.fuelLog.odometerReading)
+                        csvBuilder.append("$dateStr,Fuel,FUEL,${item.fuelLog.fuelAdded}L Refuel,$amount,$odo\n")
+                    }
+                    is DisplayableLogItem.Expense -> {
+                        val amount = String.format(Locale.US, "%.2f", item.expense.amount)
+                        csvBuilder.append("$dateStr,Expense,${item.expense.category.name},\"${item.expense.description}\",$amount,\n")
+                    }
+                }
+            }
+
+            val intent = Intent(Intent.ACTION_SEND).apply {
+                type = "text/csv"
+                putExtra(Intent.EXTRA_SUBJECT, "MotoGuardian_Expenses_Export.csv")
+                putExtra(Intent.EXTRA_TEXT, csvBuilder.toString())
+            }
+            context.startActivity(Intent.createChooser(intent, "Export Data (.csv)"))
+        }
+    }
 
     val groupedItems: StateFlow<List<GroupedLogItems>> =
-        combine(allFuelLogs, allExpenseEntries, timeFilter, categoryFilter) { fuelLogs, expenseEntries, time, category ->
+        combine(allFuelLogs, allExpenseEntries, timeFilter, categoryFilter, searchQuery) { fuelLogs, expenseEntries, time, category, query ->
             val combinedList = fuelLogs.map { DisplayableLogItem.Fuel(it) } + expenseEntries.map { DisplayableLogItem.Expense(it) }
 
             val calendar = Calendar.getInstance()
@@ -376,24 +570,34 @@ class MileageExpenseViewModel(application: Application) : AndroidViewModel(appli
             val filteredList = combinedList.filter { item ->
                 val itemDate = item.date
                 val timeMatches = when (time) {
-                    TimeFilter.THIS_MONTH -> {
+                    is TimeFilter.ThisMonth -> {
                         calendar.time = now
                         val currentMonth = calendar.get(Calendar.MONTH)
                         val currentYear = calendar.get(Calendar.YEAR)
                         calendar.time = itemDate
                         calendar.get(Calendar.MONTH) == currentMonth && calendar.get(Calendar.YEAR) == currentYear
                     }
-                    TimeFilter.LAST_6_MONTHS -> {
+                    is TimeFilter.Last3Months -> {
+                        calendar.time = now
+                        calendar.add(Calendar.MONTH, -3)
+                        val threeMonthsAgo = calendar.time
+                        itemDate.after(threeMonthsAgo)
+                    }
+                    is TimeFilter.Last6Months -> {
                         calendar.time = now
                         calendar.add(Calendar.MONTH, -6)
                         val sixMonthsAgo = calendar.time
                         itemDate.after(sixMonthsAgo)
                     }
-                    TimeFilter.THIS_YEAR -> {
+                    is TimeFilter.ThisYear -> {
                         calendar.time = now
                         val currentYear = calendar.get(Calendar.YEAR)
                         calendar.time = itemDate
                         calendar.get(Calendar.YEAR) == currentYear
+                    }
+                    is TimeFilter.SpecificMonth -> {
+                        calendar.time = itemDate
+                        calendar.get(Calendar.MONTH) == time.month && calendar.get(Calendar.YEAR) == time.year
                     }
                 }
 
@@ -404,7 +608,25 @@ class MileageExpenseViewModel(application: Application) : AndroidViewModel(appli
                     CategoryFilter.OTHER -> item.category != ExpenseCategory.FUEL && item.category != ExpenseCategory.MAINTENANCE
                 }
 
-                timeMatches && categoryMatches
+                val searchMatches = if (query.isBlank()) {
+                    true
+                } else {
+                    val q = query.lowercase(Locale.getDefault())
+                    when (item) {
+                        is DisplayableLogItem.Fuel -> {
+                            "fuel".contains(q) ||
+                                    (item.fuelLog.fuelBrand?.lowercase()?.contains(q) == true) ||
+                                    (item.fuelLog.pumpName?.lowercase()?.contains(q) == true) ||
+                                    item.fuelLog.odometerReading.toString().contains(q)
+                        }
+                        is DisplayableLogItem.Expense -> {
+                            item.expense.description.lowercase(Locale.getDefault()).contains(q) ||
+                                    item.expense.category.name.lowercase(Locale.getDefault()).contains(q)
+                        }
+                    }
+                }
+
+                timeMatches && categoryMatches && searchMatches
             }
 
             val monthYearFormat = SimpleDateFormat("MMMM yyyy", Locale.getDefault())
@@ -514,21 +736,23 @@ class MileageExpenseViewModel(application: Application) : AndroidViewModel(appli
                 val sortedLogs = logs.sortedByDescending { it.date }
                 _recentFuelLogs.value = sortedLogs.take(10)
 
-                if (logsWithSession.isNotEmpty()) {
-                    val lastLog = logs.maxByOrNull { it.date }
-                    val logOdo = lastLog?.odometerReading ?: 0.0
-                    val currentOdo = max(logOdo, maintenanceOdo.toDouble())
+                val tasks = try { maintenanceRepository.getAllTasksList() } catch(e: Exception) { emptyList() }
 
-                    val state = FuelIntelligenceManager.AdvancedArchitecture.analyze(
-                        logsWithSession = logsWithSession,
-                        currentOdo = currentOdo,
-                        tankCapacity = capacity
-                    )
+                val lastLog = logs.maxByOrNull { it.date }
+                val logOdo = lastLog?.odometerReading ?: 0.0
+                val currentOdo = max(logOdo, maintenanceOdo.toDouble())
 
-                    _streakResult.value = FuelIntelligenceManager.AdvancedArchitecture.getStreakData(logsWithSession)
-                    _ecoSavingsResult.value = FuelIntelligenceManager.AdvancedArchitecture.getEcoSavingsData(logsWithSession)
-                    _dashboardState.value = state
-                }
+                // Removed the `if (isNotEmpty)` block here so the empty state reaches the UI
+                val state = FuelIntelligenceManager.AdvancedArchitecture.analyze(
+                    logsWithSession = logsWithSession,
+                    currentOdo = currentOdo,
+                    tankCapacity = capacity,
+                    maintenanceTasks = tasks
+                )
+
+                _streakResult.value = FuelIntelligenceManager.AdvancedArchitecture.getStreakData(logsWithSession)
+                _ecoSavingsResult.value = FuelIntelligenceManager.AdvancedArchitecture.getEcoSavingsData(logsWithSession)
+                _dashboardState.value = state
             }
         }
     }

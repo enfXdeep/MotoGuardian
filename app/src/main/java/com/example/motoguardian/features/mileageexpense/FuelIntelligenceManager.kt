@@ -2,6 +2,7 @@ package com.example.motoguardian.features.mileageexpense
 
 import com.example.motoguardian.core.database.entity.FuelLog
 import com.example.motoguardian.core.database.entity.FuelLogWithSession
+import com.example.motoguardian.core.database.entity.MaintenanceTask
 import com.example.motoguardian.core.ride.TripProfile
 import java.util.Calendar
 import java.util.Date
@@ -9,6 +10,7 @@ import java.util.Locale
 import java.util.PriorityQueue
 import java.util.concurrent.TimeUnit
 import kotlin.math.abs
+import kotlin.math.pow
 import kotlin.math.sqrt
 
 object FuelIntelligenceManager {
@@ -21,17 +23,11 @@ object FuelIntelligenceManager {
     private const val SIGNIFICANT_DIFF_THRESHOLD_PCT = 7f
     private const val MAX_PLAUSIBLE_KM_PER_DAY = 1000.0
 
-    // =========================================================================
-    // ADVANCED ARCHITECTURE: SELF-LEARNING FUEL ANALYTICS
-    // =========================================================================
-
-    enum class Severity {
-        SUMMARY, CELEBRATE, DANGER, WARNING, SUGGEST, GOOD, INFO, OBSERVE
-    }
-
-    enum class Season {
-        WINTER, SUMMER, MONSOON, POST_MONSOON
-    }
+    enum class Severity { SUMMARY, CELEBRATE, DANGER, WARNING, SUGGEST, GOOD, INFO, OBSERVE }
+    enum class Season { WINTER, SUMMER, MONSOON, POST_MONSOON }
+    enum class TrendDirection { DROPPING, STABLE, RISING }
+    enum class ImpactLevel { HIGH, MEDIUM, LOW }
+    enum class CorrelationConfidence { HIGH, MEDIUM, LOW, NONE }
 
     data class SmartInsight(
         val title: String,
@@ -39,9 +35,7 @@ object FuelIntelligenceManager {
         val severity: Severity,
         val confidence: Float
     ) : Comparable<SmartInsight> {
-        override fun compareTo(other: SmartInsight): Int {
-            return this.severity.ordinal.compareTo(other.severity.ordinal)
-        }
+        override fun compareTo(other: SmartInsight): Int = this.severity.ordinal.compareTo(other.severity.ordinal)
     }
 
     data class StreakResult(
@@ -100,10 +94,10 @@ object FuelIntelligenceManager {
 
     data class GaugeState(
         val fuelRemainingLitres: Double,
-        val rangeKm: Int, // Combined Range
+        val rangeKm: Int,
         val percentage: Float,
-        val rangeCityKm: Int = 0,    // NEW: Contextual Range
-        val rangeHighwayKm: Int = 0  // NEW: Contextual Range
+        val rangeCityKm: Int = 0,
+        val rangeHighwayKm: Int = 0
     )
 
     data class DashboardState(
@@ -123,12 +117,35 @@ object FuelIntelligenceManager {
         val type: String?,
         val density: Double?,
         val season: Season,
-        val tripProfile: TripProfile = TripProfile.UNKNOWN
+        val tripProfile: TripProfile = TripProfile.UNKNOWN,
+        val harshAccelCount: Int = 0
+    )
+
+    data class TrendResult(
+        val direction: TrendDirection,
+        val consecutiveDropCount: Int,
+        val diffFromBaselinePct: Float,
+        val diffFromLastPct: Float
+    )
+
+    data class CauseCandidate(
+        val componentName: String,
+        val kmSinceLastService: Int,
+        val normalIntervalKm: Int,
+        val overdueByKm: Int,
+        val mileageImpact: ImpactLevel,
+        val suggestionMessage: String
+    )
+
+    data class CorrelationResult(
+        val primaryCause: CauseCandidate?,
+        val secondaryCauses: List<CauseCandidate>,
+        val confidence: CorrelationConfidence,
+        val recentServiceCompleted: Boolean
     )
 
     private fun getSeasonFromDate(date: Date): Season {
-        val cal = Calendar.getInstance()
-        cal.time = date
+        val cal = Calendar.getInstance().apply { time = date }
         return when (cal.get(Calendar.MONTH)) {
             Calendar.DECEMBER, Calendar.JANUARY, Calendar.FEBRUARY -> Season.WINTER
             Calendar.MARCH, Calendar.APRIL, Calendar.MAY -> Season.SUMMER
@@ -151,29 +168,20 @@ object FuelIntelligenceManager {
             val currSession = sortedAsc[currFullIndex].rideSession
 
             val distance = currFullLog.odometerReading - prevFullLog.odometerReading
-
             var totalFuel = 0.0
             for (j in (prevFullIndex + 1)..currFullIndex) {
                 totalFuel += sortedAsc[j].fuelLog.fuelAdded
             }
 
             val daysBetween = TimeUnit.MILLISECONDS.toDays(currFullLog.date.time - prevFullLog.date.time)
-
             if (distance < 0 || (daysBetween > 0 && distance / daysBetween > MAX_PLAUSIBLE_KM_PER_DAY)) continue
 
             if (distance > 0 && totalFuel > 0) {
                 val mileage = (distance / totalFuel).toFloat()
 
                 if (mileage in MIN_VALID_MILEAGE_KPL..MAX_VALID_MILEAGE_KPL) {
-                    val costPerLitre = currFullLog.costPerLiter?.toFloat()
-                        ?: if (currFullLog.totalCost != null && currFullLog.fuelAdded > 0) (currFullLog.totalCost / currFullLog.fuelAdded).toFloat() else 0f
-
-                    val tripProfile = currSession?.let {
-                        if (it.isSaved) {
-                            try { TripProfile.valueOf(it.tripProfile) }
-                            catch (e: IllegalArgumentException) { TripProfile.UNKNOWN }
-                        } else TripProfile.UNKNOWN
-                    } ?: TripProfile.UNKNOWN
+                    val costPerLitre = prevFullLog.costPerLiter?.toFloat() ?: if (prevFullLog.totalCost != null && prevFullLog.fuelAdded > 0) (prevFullLog.totalCost / prevFullLog.fuelAdded).toFloat() else 0f
+                    val tripProfile = currSession?.let { if (it.isSaved) { try { TripProfile.valueOf(it.tripProfile) } catch (e: IllegalArgumentException) { TripProfile.UNKNOWN } } else TripProfile.UNKNOWN } ?: TripProfile.UNKNOWN
 
                     trips.add(
                         ValidTrip(
@@ -182,12 +190,13 @@ object FuelIntelligenceManager {
                             fuel = totalFuel,
                             mileage = mileage,
                             costPerLitre = costPerLitre,
-                            pumpName = currFullLog.pumpName,
-                            brand = currFullLog.fuelBrand,
-                            type = currFullLog.fuelType,
-                            density = currFullLog.fuelDensity,
+                            pumpName = prevFullLog.pumpName,
+                            brand = prevFullLog.fuelBrand,
+                            type = prevFullLog.fuelType,
+                            density = prevFullLog.fuelDensity,
                             season = getSeasonFromDate(currFullLog.date),
-                            tripProfile = tripProfile
+                            tripProfile = tripProfile,
+                            harshAccelCount = currSession?.harshAccelerationCount ?: 0
                         )
                     )
                 }
@@ -210,26 +219,22 @@ object FuelIntelligenceManager {
 
             if (anchorLog != null) {
                 val distanceSinceAnchor = (currentOdo - anchorLog.odometerReading).coerceAtLeast(0.0)
-                val fuelConsumed = distanceSinceAnchor / validCombined
-                val partialsSinceAnchor = sortedLogs.filter { it.date.time > anchorLog.date.time && !it.isFullTank }.sumOf { it.fuelAdded }
-                estimatedFuelRemaining = safeCapacity - fuelConsumed + partialsSinceAnchor
+                estimatedFuelRemaining = safeCapacity - (distanceSinceAnchor / validCombined) + sortedLogs.filter { it.date.time > anchorLog.date.time && !it.isFullTank }.sumOf { it.fuelAdded }
             } else {
                 val firstLog = sortedLogs.lastOrNull()
                 if (firstLog != null) {
-                    val totalFuelAdded = sortedLogs.sumOf { it.fuelAdded }
-                    val distanceSinceStart = (currentOdo - firstLog.odometerReading).coerceAtLeast(0.0)
-                    val fuelConsumed = distanceSinceStart / validCombined
-                    estimatedFuelRemaining = totalFuelAdded - fuelConsumed
+                    estimatedFuelRemaining = sortedLogs.sumOf { it.fuelAdded } - ((currentOdo - firstLog.odometerReading).coerceAtLeast(0.0) / validCombined)
                 }
             }
 
             estimatedFuelRemaining = estimatedFuelRemaining.coerceIn(0.0, safeCapacity)
-            val rangeCombined = (estimatedFuelRemaining * validCombined).toInt()
-            val rangeCity = (estimatedFuelRemaining * validCity).toInt()
-            val rangeHighway = (estimatedFuelRemaining * validHighway).toInt()
-            val percentage = ((estimatedFuelRemaining / safeCapacity) * 100).toFloat()
-
-            return GaugeState(estimatedFuelRemaining, rangeCombined, percentage, rangeCity, rangeHighway)
+            return GaugeState(
+                fuelRemainingLitres = estimatedFuelRemaining,
+                rangeKm = (estimatedFuelRemaining * validCombined).toInt(),
+                percentage = ((estimatedFuelRemaining / safeCapacity) * 100).toFloat(),
+                rangeCityKm = (estimatedFuelRemaining * validCity).toInt(),
+                rangeHighwayKm = (estimatedFuelRemaining * validHighway).toInt()
+            )
         }
     }
 
@@ -243,241 +248,247 @@ object FuelIntelligenceManager {
             val validMileages = mutableListOf<Float>()
 
             for (i in trips.indices) {
-                val trip = trips[i]
-
-                // FIX: Used 0f and 0.45f instead of 0.0 to prevent the 'Comparable<*>' Kotlin bug
-                val deviation = if (i > 0) abs(trip.mileage - ewma) / ewma else 0f
+                val deviation = if (i > 0) abs(trips[i].mileage - ewma) / ewma else 0f
                 if (deviation > 0.45f) continue
 
-                ewma = (alpha * trip.mileage) + ((1 - alpha) * ewma)
-                totalDistance += trip.distance
-                totalFuel += trip.fuel
-                validMileages.add(trip.mileage)
+                ewma = (alpha * trips[i].mileage) + ((1 - alpha) * ewma)
+                totalDistance += trips[i].distance
+                totalFuel += trips[i].fuel
+                validMileages.add(trips[i].mileage)
             }
 
             if (validMileages.isEmpty()) return null
 
-            var sumOfSquares = 0.0
-            for (m in validMileages) {
-                val diff = (m - ewma).toDouble()
-                sumOfSquares += diff * diff
-            }
-
-            val variance = if (validMileages.size > 1) {
-                sumOfSquares / validMileages.size
-            } else 0.0
-
-            val stdDev = sqrt(variance).toFloat()
-            val confidence = (1 - 1.0 / (1 + validMileages.size / 10.0)).toFloat()
+            val variance = if (validMileages.size > 1) validMileages.sumOf { (it - ewma).toDouble().pow(2) } / validMileages.size else 0.0
 
             return VehicleLearningProfile(
                 baselineMileage = ewma,
-                mileageStdDev = stdDev,
+                mileageStdDev = sqrt(variance).toFloat(),
                 averageTripDistance = (totalDistance / validMileages.size).toFloat(),
                 fuelConsumptionRate = if (totalDistance > 0) (totalFuel / totalDistance).toFloat() else 0f,
                 totalTanks = validMileages.size,
-                confidenceScore = confidence
+                confidenceScore = (1 - 1.0 / (1 + validMileages.size / 10.0)).toFloat()
             )
         }
     }
 
     class SegmentedBaselineLearner(private val alpha: Float = EWMA_ALPHA) {
         fun learn(trips: List<ValidTrip>, overallProfile: VehicleLearningProfile): SegmentedBaseline {
-            // FIX: Explicitly appended 'f' to 0.45 to guarantee Float comparison
             val safeTrips = trips.filter { abs(it.mileage - overallProfile.baselineMileage) / overallProfile.baselineMileage <= 0.45f }
-
             val cityTrips = safeTrips.filter { it.tripProfile.isCityType && it.tripProfile.isReliableForBaseline }
             val highwayTrips = safeTrips.filter { it.tripProfile.isHighwayType && it.tripProfile.isReliableForBaseline }
 
             fun computeEwmaAndStdDev(subTrips: List<ValidTrip>, seed: Float): Pair<Float, Float> {
                 if (subTrips.isEmpty()) return Pair(seed, overallProfile.mileageStdDev)
                 var ewma = subTrips.first().mileage
-                for (trip in subTrips) {
-                    ewma = (alpha * trip.mileage) + ((1 - alpha) * ewma)
-                }
-
-                var sumOfSquares = 0.0
-                for (trip in subTrips) {
-                    val diff = (trip.mileage - ewma).toDouble()
-                    sumOfSquares += diff * diff
-                }
-                val variance = sumOfSquares / subTrips.size
-
+                for (trip in subTrips) ewma = (alpha * trip.mileage) + ((1 - alpha) * ewma)
+                val variance = subTrips.map { (it.mileage - ewma).toDouble().pow(2) }.average()
                 return Pair(ewma, sqrt(variance).toFloat())
             }
 
             val (cityEwma, cityStdDev) = computeEwmaAndStdDev(cityTrips, overallProfile.baselineMileage)
             val (highwayEwma, highwayStdDev) = computeEwmaAndStdDev(highwayTrips, overallProfile.baselineMileage)
 
-            return SegmentedBaseline(
-                overallEwma = overallProfile.baselineMileage,
-                overallStdDev = overallProfile.mileageStdDev,
-                cityEwma = cityEwma,
-                cityStdDev = cityStdDev,
-                highwayEwma = highwayEwma,
-                highwayStdDev = highwayStdDev,
-                cityTripCount = cityTrips.size,
-                highwayTripCount = highwayTrips.size
-            )
+            return SegmentedBaseline(overallProfile.baselineMileage, overallProfile.mileageStdDev, cityEwma, cityStdDev, highwayEwma, highwayStdDev, cityTrips.size, highwayTrips.size)
         }
     }
 
-    class TankSummaryEngine {
-        fun analyze(trips: List<ValidTrip>, baseline: SegmentedBaseline): SmartInsight? {
-            if (trips.isEmpty()) return null
+    class TrendAnalyzer {
+        fun analyze(trips: List<ValidTrip>, baseline: SegmentedBaseline): TrendResult {
+            if (trips.isEmpty()) return TrendResult(TrendDirection.STABLE, 0, 0f, 0f)
+
             val current = trips.last()
-            val previous = if (trips.size >= 2) trips[trips.size - 2] else null
+            val prev = if (trips.size > 1) trips[trips.size - 2] else null
 
-            if (previous == null) {
-                return SmartInsight(
-                    title = "Tank Summary",
-                    message = "This tank: ${String.format(Locale.US, "%.1f", current.mileage)} km/l\nLearned Avg: ${String.format(Locale.US, "%.1f", baseline.overallEwma)} km/l",
-                    severity = Severity.SUMMARY,
-                    confidence = 1.0f
-                )
-            }
-
-            val message = "This tank     →  ${String.format(Locale.US, "%.1f", current.mileage)} km/l\n" +
-                    "Last tank     →  ${String.format(Locale.US, "%.1f", previous.mileage)} km/l\n" +
-                    "Learned Avg   →  ${String.format(Locale.US, "%.1f", baseline.overallEwma)} km/l"
-
-            return SmartInsight(
-                title = "Tank Summary",
-                message = message,
-                severity = Severity.SUMMARY,
-                confidence = 1.0f
-            )
-        }
-    }
-
-    class MileageAnalyticsEngine {
-        fun analyze(currentTrip: ValidTrip, baseline: SegmentedBaseline, confidence: Float): SmartInsight? {
-            val relevantBaseline = baseline.baselineFor(currentTrip.tripProfile)
-            // Explicit 100f
-            val devPct = ((currentTrip.mileage - relevantBaseline) / relevantBaseline) * 100f
-            val tripLabel = when {
-                currentTrip.tripProfile.isCityType -> "city"
-                currentTrip.tripProfile.isHighwayType -> "highway"
-                else -> "average"
-            }
-
-            return when {
-                devPct < -45f -> SmartInsight("Data Anomaly 🕵️", "Your mileage dropped by ${String.format(Locale.US, "%.0f", abs(devPct))}%. Did you log a partial fill-up as a Full Tank? We excluded this from your baseline.", Severity.DANGER, confidence)
-                devPct > 45f -> SmartInsight("Missed Log Detected 🕵️", "Your mileage spiked by ${String.format(Locale.US, "%.0f", devPct)}%. Did you forget to record a fill-up recently? We excluded this to protect your stats.", Severity.WARNING, confidence)
-                devPct < -20f -> SmartInsight("Critical Mileage Drop", "Mileage dropped severely by ${String.format(Locale.US, "%.1f", abs(devPct))}% below your $tripLabel baseline.", Severity.DANGER, confidence)
-                devPct > 20f -> SmartInsight("Exceptional Mileage", "Mileage is ${String.format(Locale.US, "%.1f", devPct)}% above your $tripLabel baseline!", Severity.GOOD, confidence)
-                else -> null
-            }
-        }
-    }
-
-    class SeasonalContextEngine {
-        fun analyze(currentTrip: ValidTrip, baseline: SegmentedBaseline, confidence: Float): SmartInsight? {
-            val devPct = ((baseline.overallEwma - currentTrip.mileage) / baseline.overallEwma) * 100f
-
-            if (currentTrip.season == Season.WINTER && devPct in 2f..7f) {
-                return SmartInsight("Winter Physics ❄️", "Mileage is down ${String.format(Locale.US, "%.1f", devPct)}%. Cold, dense air requires a richer fuel mixture, and cold oil increases engine drag. This winter drop is perfectly normal.", Severity.INFO, confidence)
-            }
-            if (currentTrip.season == Season.SUMMER && devPct in 2f..5f) {
-                return SmartInsight("Summer Evaporation ☀️", "Mileage is down ${String.format(Locale.US, "%.1f", devPct)}%. Extreme heat can cause minor fuel evaporation and air-density power losses.", Severity.INFO, confidence)
-            }
-            return null
-        }
-    }
-
-    class PumpHopperEngine {
-        fun analyze(trips: List<ValidTrip>, confidence: Float): SmartInsight? {
-            if (trips.size < 4) return null
-            val recentTrips = trips.takeLast(4)
-            val uniquePumps = recentTrips.mapNotNull { it.pumpName }.filter { it.isNotBlank() }.distinct().size
-            if (uniquePumps >= 4) {
-                return SmartInsight("Pump Hopper Warning ⛽", "You've used $uniquePumps different petrol stations in your last 4 fill-ups. Engines adapt and perform best on a consistent fuel additive blend. Try sticking to 1 or 2 highly-rated pumps.", Severity.SUGGEST, confidence)
-            }
-            return null
-        }
-    }
-
-    class SmartAdviceEngine {
-        fun analyze(trips: List<ValidTrip>, baseline: SegmentedBaseline, overdueItems: List<String>, recentItems: List<String>): SmartInsight? {
-            if (trips.size < 2) return null
-            val currentTrip = trips.last()
-            val previousTrip = trips[trips.size - 2]
-            val relevantBaseline = baseline.baselineFor(currentTrip.tripProfile)
-
-            val dropPct = ((relevantBaseline - currentTrip.mileage) / relevantBaseline) * 100f
-            if (dropPct < 0.5f || dropPct > 35f) return null
+            val diffFromLast = if (prev != null && prev.mileage > 0) ((current.mileage - prev.mileage) / prev.mileage) * 100f else 0f
+            val relevantBaseline = baseline.baselineFor(current.tripProfile)
+            val diffFromBaseline = if (relevantBaseline > 0) ((current.mileage - relevantBaseline) / relevantBaseline) * 100f else 0f
 
             var consecutiveDrops = 0
             for (i in trips.size - 1 downTo 1) {
-                if (trips[i].mileage < trips[i - 1].mileage) consecutiveDrops++ else break
+                if (trips[i].mileage < trips[i-1].mileage) consecutiveDrops++ else break
             }
 
-            val diffPctFormatted = String.format(Locale.US, "%.1f", dropPct)
-            val title = "Mileage Tip \uD83D\uDCA1"
-
-            if (overdueItems.isNotEmpty() && dropPct > 2f) return SmartInsight(title, "📉 Noticeable drop — down $diffPctFormatted% from your average.\nYour ${overdueItems.first()} is overdue for maintenance.\nThis is the most likely cause.", Severity.SUGGEST, 1.0f)
-            if (recentItems.isNotEmpty() && dropPct < 4f) return SmartInsight(title, "📉 Small dip — down $diffPctFormatted% this tank.\nYou recently serviced your ${recentItems.first()}.\nFresh parts or thick new oil sometimes take 1-2 tanks to break in.", Severity.SUGGEST, 1.0f)
-            if (consecutiveDrops >= 3) return SmartInsight(title, "📉 Third dip in a row — down $diffPctFormatted% this tank.\nThree consecutive dips usually point to mechanical drag.\nConsider checking your air filter or chain lubrication.", Severity.SUGGEST, 1.0f)
-            if (consecutiveDrops == 2) return SmartInsight(title, "📉 Second dip in a row — down $diffPctFormatted% this tank.\nTwo things worth checking:\n→ Tyre pressure (free, 2 min)\n→ Chain lubrication (quick home fix)", Severity.SUGGEST, 1.0f)
-
-            val samePump = !currentTrip.pumpName.isNullOrBlank() && currentTrip.pumpName == previousTrip.pumpName
-            val message = when {
-                dropPct < 2f -> if (!samePump && !currentTrip.pumpName.isNullOrBlank()) "📉 Small dip — down $diffPctFormatted% this tank.\nYou used a new pump this fill-up. Fuel quality varies between stations." else "📉 Tiny dip — down $diffPctFormatted% from your average.\nQuick check worth doing:\nTyre pressure — free at any pump, recovers 2-3% mileage instantly."
-                dropPct in 2f..5f -> if (currentTrip.density == null) "📉 Slight drop — down $diffPctFormatted% this tank.\nTry recording fuel density next time for better insight.\nAlso, smooth gradual throttle can recover small mileage losses." else "📉 Slight drop — down $diffPctFormatted% this tank.\nUnder-inflated tyres are the most common cause of small drops. Also check if your chain is dry."
-                dropPct in 5f..10f -> "📉 Noticeable drop — down $diffPctFormatted% from your average.\nA partially clogged air filter restricts airflow and hurts mileage. Easy to inspect yourself."
-                else -> "📉 Significant drop — down $diffPctFormatted% from your average.\nA drop this large often points to incomplete combustion or fuel injector deposits. Mechanic visit recommended."
+            val dir = when {
+                diffFromBaseline <= -3f -> TrendDirection.DROPPING
+                diffFromBaseline >= 3f -> TrendDirection.RISING
+                else -> TrendDirection.STABLE
             }
-            return SmartInsight(title, message, Severity.SUGGEST, 1.0f)
+            return TrendResult(dir, consecutiveDrops, diffFromBaseline, diffFromLast)
         }
     }
 
-    class TripContextEngine {
-        fun analyze(currentTrip: ValidTrip, baseline: SegmentedBaseline): SmartInsight? {
-            val profile = currentTrip.tripProfile
-            if (profile == TripProfile.UNKNOWN || profile == TripProfile.SHORT_ERRAND) return null
+    class MaintenanceMileageCorrelationEngine {
+        fun analyze(tasks: List<MaintenanceTask>, currentOdo: Double): CorrelationResult {
+            val candidates = mutableListOf<CauseCandidate>()
+            var recentService = false
 
-            val mileage = currentTrip.mileage
+            val priorities = listOf(
+                Triple("SPARK_PLUG", listOf("spark", "plug", "iridium"), 15000 to ImpactLevel.HIGH),
+                Triple("AIR_FILTER", listOf("air filter", "air cleaner"), 8000 to ImpactLevel.HIGH),
+                Triple("ENGINE_OIL", listOf("oil change", "engine oil", "oil service", "oil"), 3000 to ImpactLevel.MEDIUM),
+                Triple("CHAIN", listOf("chain", "chain lube", "chain adjustment", "sprocket"), 1000 to ImpactLevel.MEDIUM),
+                Triple("FUEL_INJECTOR", listOf("injector", "carb", "carburetor"), 20000 to ImpactLevel.LOW),
+                Triple("BRAKE", listOf("brake", "disc", "pad"), 10000 to ImpactLevel.LOW)
+            )
+
+            for ((_, keywords, specs) in priorities) {
+                val (defaultInterval, impact) = specs
+                val task = tasks.find { t -> keywords.any { k -> t.name.contains(k, true) || t.category.name.contains(k, true) } }
+
+                if (task != null) {
+                    val interval = if (task.intervalKilometers != null && task.intervalKilometers > 0) task.intervalKilometers else defaultInterval
+                    val lastOdo = task.lastCompletedOdometer
+                    if (lastOdo > 0) {
+                        val kmSince = (currentOdo - lastOdo).toInt()
+                        val overdueBy = kmSince - interval
+                        val ratio = kmSince.toFloat() / interval.toFloat()
+
+                        if (kmSince < 500) recentService = true
+
+                        if (ratio > 0.7f) {
+                            val msg = when {
+                                ratio > 1.2f -> "Overdue by ${overdueBy}km."
+                                ratio > 0.9f -> "Due very soon."
+                                else -> "Approaching due date."
+                            }
+                            candidates.add(CauseCandidate(task.name, kmSince, interval, overdueBy, impact, msg))
+                        }
+                    }
+                }
+            }
+
+            candidates.add(CauseCandidate("Tyre Pressure", 0, 0, 0, ImpactLevel.MEDIUM, "Quick free check."))
+            val sorted = candidates.sortedByDescending { it.kmSinceLastService.toFloat() / it.normalIntervalKm.toFloat().coerceAtLeast(1f) }
+
+            val primary = sorted.firstOrNull { it.kmSinceLastService.toFloat() / it.normalIntervalKm.toFloat().coerceAtLeast(1f) > 0.9f }
+            val confidence = when {
+                primary == null -> CorrelationConfidence.NONE
+                primary.kmSinceLastService.toFloat() / primary.normalIntervalKm > 1.2f -> CorrelationConfidence.HIGH
+                primary.kmSinceLastService.toFloat() / primary.normalIntervalKm > 0.9f -> CorrelationConfidence.MEDIUM
+                else -> CorrelationConfidence.LOW
+            }
+
+            return CorrelationResult(primary, sorted.filter { it != primary }, confidence, recentService)
+        }
+    }
+
+    class WhyEngine {
+        fun explain(currentTrip: ValidTrip, prevTrip: ValidTrip?, trend: TrendResult, correlation: CorrelationResult): Pair<String, String> {
+            val diffFromBaseline = trend.diffFromBaselinePct
+
+            val whyBuilder = StringBuilder()
+            val actionBuilder = StringBuilder()
+
+            // Gate: Check if this was a manually logged trip without real GPS data
+            val hasTelemetry = currentTrip.tripProfile != TripProfile.UNKNOWN && currentTrip.tripProfile != TripProfile.SHORT_ERRAND
+
+            if (hasTelemetry) {
+                val profileStr = currentTrip.tripProfile.name.lowercase(Locale.getDefault()).replace("_", " ")
+                whyBuilder.append("Ride Profile: ")
+                if (currentTrip.tripProfile.isCityType) {
+                    whyBuilder.append("Mostly $profileStr. Stop-start traffic inherently reduces efficiency. ")
+                } else if (currentTrip.tripProfile.isHighwayType) {
+                    whyBuilder.append("Mostly $profileStr. Steady cruising speeds boosted efficiency. ")
+                } else {
+                    whyBuilder.append("Mixed riding conditions. ")
+                }
+
+                if (currentTrip.harshAccelCount > 0) {
+                    whyBuilder.append("Telemetry logged ${currentTrip.harshAccelCount} harsh accelerations, increasing fuel burn. ")
+                } else {
+                    whyBuilder.append("Telemetry shows smooth throttle control. ")
+                }
+            } else {
+                whyBuilder.append("Manual Log: No GPS telemetry was attached to this trip. ")
+            }
+
+            val currLocation = listOfNotNull(currentTrip.brand, currentTrip.pumpName).filter { it.isNotBlank() }.joinToString(" - ")
+
+            if (currLocation.isNotEmpty()) {
+                whyBuilder.append("Fuel Source: You burned fuel from $currLocation for this trip. ")
+            }
+
+            if (currentTrip.density != null && currentTrip.density > 0) {
+                if (currentTrip.density < 720.0) {
+                    whyBuilder.append("Recorded fuel density was low (${currentTrip.density} kg/m³), leading to faster burn. ")
+                } else if (currentTrip.density in 730.0..755.0) {
+                    whyBuilder.append("Recorded fuel density was optimal (${currentTrip.density} kg/m³). ")
+                }
+            }
+
+            if (diffFromBaseline < 0f && correlation.primaryCause != null && correlation.primaryCause.componentName != "Tyre Pressure") {
+                val cause = correlation.primaryCause
+                whyBuilder.append("Mechanical: ${cause.componentName} was last serviced ${cause.kmSinceLastService} km ago. ")
+            } else if (diffFromBaseline < 0f && correlation.recentServiceCompleted) {
+                whyBuilder.append("Mechanical: Fresh parts/oil from your recent service are breaking in. ")
+            }
+
+            if (diffFromBaseline < 0f) {
+                if (correlation.primaryCause != null && correlation.primaryCause.componentName != "Tyre Pressure") {
+                    val cause = correlation.primaryCause
+                    actionBuilder.append("Action Required: A worn ${cause.componentName} drastically increases drag or hurts combustion. ${cause.suggestionMessage}")
+                } else if (diffFromBaseline < -5f) {
+                    actionBuilder.append("Suggestion: No tracked parts are due. A drop this large usually points to under-inflated tyres, bad fuel, or dirty injectors. Check pressures first.")
+                } else {
+                    actionBuilder.append("Suggestion: Minor efficiency dip. A quick, free tyre pressure check can easily recover 2-3% mileage.")
+                }
+            } else {
+                if (diffFromBaseline > 4f) {
+                    actionBuilder.append("Keep it up: Your smooth riding style and current fuel choice are delivering peak engine performance.")
+                } else {
+                    actionBuilder.append("Status: Your engine is performing consistently in line with your learned baseline.")
+                }
+            }
+
+            return Pair(whyBuilder.toString().trim(), actionBuilder.toString().trim())
+        }
+    }
+
+    class ToneDecider {
+        fun decide(trend: TrendResult, currentTrip: ValidTrip): Severity {
+            val drop = trend.diffFromBaselinePct
+            val effectiveDrop = if (currentTrip.tripProfile.isCityType || currentTrip.harshAccelCount >= 3 || currentTrip.pumpName != null) drop + 3f else drop
 
             return when {
-                profile.isHighwayType -> {
-                    val cityEwma = baseline.cityEwma
-                    if (cityEwma > 5f) {
-                        val diff = ((mileage - cityEwma) / cityEwma) * 100f
-                        val diffText = if (diff > 0) "${String.format(Locale.US, "%.0f", diff)}% better" else "${String.format(Locale.US, "%.0f", abs(diff))}% lower"
-                        SmartInsight(
-                            title = "🛣️ Highway Ride",
-                            message = "You got ${String.format(Locale.US, "%.1f", mileage)} km/l on this tank.\nThat's $diffText than your city average of ${String.format(Locale.US, "%.1f", cityEwma)} km/l.\nHighway riding naturally gives better mileage.",
-                            severity = Severity.INFO,
-                            confidence = 1.0f
-                        )
-                    } else null
-                }
-                profile.isCityType -> {
-                    val highwayEwma = baseline.highwayEwma
-                    if (highwayEwma > 5f) {
-                        val diff = ((highwayEwma - mileage) / highwayEwma) * 100f
-                        val diffText = if (diff > 0) "${String.format(Locale.US, "%.0f", diff)}% lower" else "${String.format(Locale.US, "%.0f", abs(diff))}% better"
-                        SmartInsight(
-                            title = "🏙️ City Ride",
-                            message = "You got ${String.format(Locale.US, "%.1f", mileage)} km/l on this tank.\nThat's $diffText than your highway average of ${String.format(Locale.US, "%.1f", highwayEwma)} km/l.\nCompletely normal for city traffic.",
-                            severity = Severity.INFO,
-                            confidence = 1.0f
-                        )
-                    } else null
-                }
-                profile == TripProfile.MIXED -> {
-                    val overallEwma = baseline.overallEwma
-                    if (overallEwma > 5f) {
-                        SmartInsight(
-                            title = "🔀 Mixed Ride",
-                            message = "You got ${String.format(Locale.US, "%.1f", mileage)} km/l — right in line with your overall average of ${String.format(Locale.US, "%.1f", overallEwma)} km/l.\nBalanced city and highway riding.",
-                            severity = Severity.INFO,
-                            confidence = 1.0f
-                        )
-                    } else null
-                }
-                else -> null
+                effectiveDrop >= 5f -> Severity.CELEBRATE
+                effectiveDrop >= -3f -> Severity.OBSERVE
+                effectiveDrop >= -7f -> Severity.SUGGEST
+                effectiveDrop >= -12f -> Severity.WARNING
+                else -> Severity.DANGER
             }
+        }
+    }
+
+    class MasterInsightBuilder(
+        private val whyEngine: WhyEngine = WhyEngine(),
+        private val toneDecider: ToneDecider = ToneDecider()
+    ) {
+        fun build(currentTrip: ValidTrip, prevTrip: ValidTrip?, trend: TrendResult, correlation: CorrelationResult): SmartInsight {
+            val severity = toneDecider.decide(trend, currentTrip)
+            val (whyText, actionText) = whyEngine.explain(currentTrip, prevTrip, trend, correlation)
+
+            val diffText = if (trend.diffFromLastPct >= 0) "up ${String.format(Locale.US, "%.1f", trend.diffFromLastPct)}%" else "down ${String.format(Locale.US, "%.1f", abs(trend.diffFromLastPct))}%"
+
+            val msgBuilder = StringBuilder()
+            msgBuilder.append("Completed Tank\n")
+            msgBuilder.append("${String.format(Locale.US, "%.1f", currentTrip.mileage)} km/l → $diffText from last tank.\n\n")
+            msgBuilder.append(whyText)
+
+            if (actionText.isNotEmpty()) {
+                msgBuilder.append("\n\n").append(actionText)
+            }
+
+            val title = when (severity) {
+                Severity.CELEBRATE -> "Excellent Efficiency \uD83C\uDF89"
+                Severity.OBSERVE -> "Efficiency Update \uD83D\uDCC8"
+                Severity.SUGGEST -> "Mileage Drop Analysis \uD83D\uDD0D"
+                Severity.WARNING -> "Mileage Warning ⚠️"
+                Severity.DANGER -> "Critical Mileage Drop \uD83D\uDEA8"
+                else -> "Tank Summary"
+            }
+
+            return SmartInsight(title, msgBuilder.toString().trim(), severity, 1.0f)
         }
     }
 
@@ -487,14 +498,11 @@ object FuelIntelligenceManager {
             var currentStreak = 0
             var badStreak = 0
             var justBroken = 0
-
             var tempStreak = 0
             for (i in trips.indices) {
                 val trip = trips[i]
                 if (trip.tripProfile == TripProfile.SHORT_ERRAND) continue
-
-                val correctBaseline = baseline.baselineFor(trip.tripProfile)
-                if (trip.mileage >= correctBaseline) {
+                if (trip.mileage >= baseline.baselineFor(trip.tripProfile)) {
                     tempStreak++
                     bestStreak = maxOf(bestStreak, tempStreak)
                 } else {
@@ -503,91 +511,20 @@ object FuelIntelligenceManager {
                 }
             }
             currentStreak = tempStreak
-
             for (i in trips.size - 1 downTo 0) {
                 val trip = trips[i]
                 if (trip.tripProfile == TripProfile.SHORT_ERRAND) continue
                 if (trip.mileage < baseline.baselineFor(trip.tripProfile)) badStreak++ else break
             }
-
             return StreakResult(currentStreak, bestStreak, (currentStreak == bestStreak) && (currentStreak >= 2), badStreak, justBroken)
         }
 
         fun analyze(trips: List<ValidTrip>, baseline: SegmentedBaseline, confidence: Float): SmartInsight? {
             if (trips.isEmpty()) return null
             val result = calculateStreak(trips, baseline)
-
             return when {
-                result.currentGoodStreak >= 2 && result.isNewRecord -> SmartInsight("🏆 New Record!", "${result.currentGoodStreak} tanks in a row above your average.\nYour previous best was ${result.bestEverStreak - 1}.", Severity.CELEBRATE, confidence)
-                result.currentGoodStreak >= 2 -> SmartInsight("🔥 ${result.currentGoodStreak} Tank Streak!", "Your last ${result.currentGoodStreak} fill-ups have been above average.\nBest ever streak: ${result.bestEverStreak} tanks", Severity.CELEBRATE, confidence)
-                result.currentGoodStreak == 1 -> SmartInsight("Streak Started \uD83D\uDE80", "Your streak starts here. Add more fill-ups to see your pattern.", Severity.OBSERVE, confidence)
-                result.justBrokenStreak >= 3 -> SmartInsight("Streak Ended", "Streak ended at ${result.justBrokenStreak} tanks. No worries — your average is still strong.", Severity.OBSERVE, confidence)
-                result.currentBadStreak >= 3 -> SmartInsight("Negative Mileage Streak", "${result.currentBadStreak} tanks below your average. Small things like tyre pressure or chain lube can turn this around.", Severity.SUGGEST, confidence)
-                else -> null
-            }
-        }
-    }
-
-    class MaintenanceCorrelationEngine {
-        fun analyze(trips: List<ValidTrip>, confidence: Float): SmartInsight? {
-            if (trips.size < 4) return null
-            val recent = trips.takeLast(4).map { it.mileage }
-            if (recent[0] > recent[1] && recent[1] > recent[2] && recent[2] > recent[3]) {
-                val drop = ((recent[0] - recent[3]) / recent[0]) * 100f
-                if (drop > 5f) {
-                    return SmartInsight("Maintenance Recommended", "Mileage steadily decreased over your last 4 fill-ups (${String.format(Locale.US, "%.1f", drop)}% drop). Check tire pressure or air filter.", Severity.WARNING, confidence)
-                }
-            }
-            return null
-        }
-    }
-
-    class PumpLearningEngine {
-        fun analyze(trips: List<ValidTrip>, baselineMileage: Float): List<PumpStats> {
-            val pumpGroups = trips.filter { !it.pumpName.isNullOrBlank() }.groupBy { it.pumpName!! }
-            val statsList = mutableListOf<PumpStats>()
-            for ((pumpName, pumpTrips) in pumpGroups) {
-                val avgMileage = pumpTrips.map { it.mileage }.average().toFloat()
-                val validDensities = pumpTrips.mapNotNull { it.density }.filter { it > 0.0 }
-                val avgDensity = if (validDensities.isNotEmpty()) validDensities.average().toFloat() else 0f
-                val mileagePerf = minOf((avgMileage / baselineMileage) * 100f, 100f)
-                val densityQual = when {
-                    avgDensity == 0f -> 50f
-                    avgDensity in 730f..755f -> 100f
-                    avgDensity in 720f..775f -> 50f
-                    else -> 0f
-                }
-                val consistency = minOf(pumpTrips.size * 10f, 100f)
-                statsList.add(PumpStats(pumpName, pumpTrips.firstOrNull { !it.brand.isNullOrBlank() }?.brand, pumpTrips.size, avgMileage, avgDensity, (0.5f * mileagePerf) + (0.3f * densityQual) + (0.2f * consistency)))
-            }
-            return statsList
-        }
-    }
-
-    class FuelQualityEngine {
-        fun analyze(currentTrip: ValidTrip, profile: VehicleLearningProfile, confidence: Float): SmartInsight? {
-            val density = currentTrip.density ?: return null
-            if (density <= 0.0) return null
-            val diff = ((currentTrip.mileage - profile.baselineMileage) / profile.baselineMileage) * 100f
-            val droppedSignificantly = diff <= -SIGNIFICANT_DIFF_THRESHOLD_PCT
-            val improved = diff >= SIGNIFICANT_DIFF_THRESHOLD_PCT
-
-            return when {
-                density < MIN_PETROL_DENSITY_KGM3 -> if (droppedSignificantly) SmartInsight("Bad Fuel Alert", "Density was too low ($density kg/m³). This directly caused your recent mileage drop.", Severity.DANGER, confidence) else SmartInsight("Low Fuel Density", "Fuel density was below standard ($density). This can reduce efficiency.", Severity.WARNING, confidence)
-                density > MAX_PETROL_DENSITY_KGM3 -> SmartInsight("High Fuel Density", "Density was unusually high ($density kg/m³). Potential adulteration.", Severity.WARNING, confidence)
-                density in 730.0..755.0 && improved -> SmartInsight("Optimal Fuel Quality", "Optimal density ($density kg/m³) yielded excellent mileage. Stick to this pump.", Severity.GOOD, confidence)
-                else -> null
-            }
-        }
-    }
-
-    class TankEfficiencyEngine {
-        fun analyze(currentTrip: ValidTrip, profile: VehicleLearningProfile, confidence: Float): SmartInsight? {
-            val diff = ((currentTrip.mileage - profile.baselineMileage) / profile.baselineMileage) * 100f
-            return when {
-                diff >= 7f -> SmartInsight("Highly Efficient Tank", "Last tank gave ${String.format(Locale.US, "%.1f", diff)}% better mileage than baseline.", Severity.GOOD, confidence)
-                diff >= 2f -> SmartInsight("Above Average Efficiency", "Last tank was ${String.format(Locale.US, "%.1f", diff)}% more efficient than baseline.", Severity.GOOD, confidence)
-                diff in -1.9f..1.9f -> SmartInsight("Consistent Efficiency", "Your tank efficiency is perfectly matching your long-term baseline.", Severity.INFO, confidence)
+                result.currentGoodStreak >= 2 && result.isNewRecord -> SmartInsight("New Record!", "Completed Tank\n${result.currentGoodStreak} tanks in a row above your average.\n\nYour previous best was ${result.bestEverStreak - 1}.", Severity.CELEBRATE, confidence)
+                result.currentGoodStreak >= 2 -> SmartInsight("Tank Streak!", "Completed Tank\nYour last ${result.currentGoodStreak} fill-ups have been above average.\n\nBest ever streak: ${result.bestEverStreak} tanks", Severity.CELEBRATE, confidence)
                 else -> null
             }
         }
@@ -602,8 +539,7 @@ object FuelIntelligenceManager {
                 val expectedMileage = baseline.baselineFor(trip.tripProfile)
                 if (expectedMileage > 0f) {
                     val expectedFuel = (trip.distance / expectedMileage).toFloat()
-                    val actualFuel = trip.fuel.toFloat()
-                    val saved = expectedFuel - actualFuel
+                    val saved = expectedFuel - trip.fuel.toFloat()
                     savedLiters += saved
                     savedMoney += (saved * trip.costPerLitre)
                 }
@@ -612,37 +548,164 @@ object FuelIntelligenceManager {
         }
     }
 
+    class MileageAnalyticsEngine {
+        fun analyze(
+            currentTrip: ValidTrip,
+            baseline: SegmentedBaseline,
+            confidence: Float
+        ): SmartInsight? {
+            val relevantBaseline = baseline.baselineFor(currentTrip.tripProfile)
+            val relevantStdDev = baseline.stdDevFor(currentTrip.tripProfile)
+            if (relevantStdDev <= 0f) return null
+
+            val zScore = (currentTrip.mileage - relevantBaseline) / relevantStdDev
+            val devPct = ((relevantBaseline - currentTrip.mileage) / relevantBaseline) * 100
+
+            val tripLabel = when {
+                currentTrip.tripProfile.isCityType -> "city riding"
+                currentTrip.tripProfile.isHighwayType -> "highway riding"
+                else -> "your baseline"
+            }
+
+            return when {
+                zScore < -3f -> SmartInsight(
+                    title = "Critical Mileage Drop",
+                    message = "Mileage dropped severely by ${String.format(java.util.Locale.US, "%.1f", devPct)}% below your $tripLabel baseline.",
+                    severity = Severity.DANGER,
+                    confidence = confidence
+                )
+                zScore < -2f -> SmartInsight(
+                    title = "Unusual Mileage Drop",
+                    message = "Mileage is ${String.format(java.util.Locale.US, "%.1f", devPct)}% below your $tripLabel baseline.",
+                    severity = Severity.WARNING,
+                    confidence = confidence
+                )
+                else -> null
+            }
+        }
+    }
+
     class AlertSuppressor {
-        fun shouldSuppress(insight: SmartInsight, currentTrip: ValidTrip, baseline: SegmentedBaseline): Boolean {
-            if (insight.severity in listOf(Severity.SUMMARY, Severity.CELEBRATE, Severity.SUGGEST, Severity.DANGER, Severity.OBSERVE)) return false
+        fun shouldSuppress(
+            insight: SmartInsight,
+            currentTrip: ValidTrip,
+            baseline: SegmentedBaseline
+        ): Boolean {
             val profile = currentTrip.tripProfile
+            if (insight.severity == Severity.DANGER) return false
             if (profile == TripProfile.SHORT_ERRAND) return true
             if (profile == TripProfile.UNKNOWN) return false
 
-            val diff = ((currentTrip.mileage - baseline.overallEwma) / baseline.overallEwma) * 100f
-            if (profile.isHighwayType && insight.severity == Severity.GOOD && diff <= TripProfile.HIGHWAY.expectedMileageOffsetPct + 5f) return true
-            if (profile.isCityType && insight.severity == Severity.WARNING && diff >= -(abs(TripProfile.CITY_COMMUTE.expectedMileageOffsetPct) + 5f)) return true
+            val diff = ((currentTrip.mileage - baseline.overallEwma) / baseline.overallEwma) * 100
+
+            if (profile.isHighwayType && insight.severity == Severity.GOOD) {
+                val expectedHighwayBoost = TripProfile.HIGHWAY.expectedMileageOffsetPct
+                if (diff <= expectedHighwayBoost + 5f) return true
+            }
+
+            if (profile.isCityType && insight.severity == Severity.WARNING) {
+                val expectedCityDrop = abs(TripProfile.CITY_COMMUTE.expectedMileageOffsetPct)
+                if (diff >= -(expectedCityDrop + 5f)) return true
+            }
+
             return false
         }
     }
 
-    // --- MAIN INSIGHT ORCHESTRATOR ---
+    class PumpLearningEngine {
+        fun analyze(trips: List<ValidTrip>, baselineMileage: Float): List<PumpStats> {
+            val pumpGroups = trips.filter { !it.pumpName.isNullOrBlank() }.groupBy { it.pumpName!! }
+            val statsList = mutableListOf<PumpStats>()
+
+            for ((pumpName, pumpTrips) in pumpGroups) {
+                val avgMileage = pumpTrips.map { it.mileage }.average().toFloat()
+
+                val validDensities = pumpTrips.mapNotNull { it.density }.filter { it > 0.0 }
+                val avgDensity = if (validDensities.isNotEmpty()) validDensities.average().toFloat() else 0f
+
+                val mileagePerf = minOf((avgMileage / baselineMileage) * 100f, 100f)
+
+                val densityQual = when {
+                    avgDensity == 0f -> 50f
+                    avgDensity in 730f..755f -> 100f
+                    avgDensity in 720f..775f -> 50f
+                    else -> 0f
+                }
+
+                val consistency = minOf(pumpTrips.size * 10f, 100f)
+                val trustScore = (0.5f * mileagePerf) + (0.3f * densityQual) + (0.2f * consistency)
+
+                statsList.add(
+                    PumpStats(
+                        pumpName = pumpName,
+                        brand = pumpTrips.firstOrNull { !it.brand.isNullOrBlank() }?.brand,
+                        totalVisits = pumpTrips.size,
+                        avgMileage = avgMileage,
+                        avgDensity = avgDensity,
+                        trustScore = trustScore
+                    )
+                )
+            }
+            return statsList
+        }
+    }
+
+    class FuelQualityEngine {
+        fun analyze(currentTrip: ValidTrip, profile: VehicleLearningProfile, confidence: Float): SmartInsight? {
+            val density = currentTrip.density ?: return null
+            if (density <= 0) return null
+
+            val diff = ((currentTrip.mileage - profile.baselineMileage) / profile.baselineMileage) * 100
+            val droppedSignificantly = diff <= -SIGNIFICANT_DIFF_THRESHOLD_PCT
+            val improved = diff >= SIGNIFICANT_DIFF_THRESHOLD_PCT
+
+            return when {
+                density < MIN_PETROL_DENSITY_KGM3 -> {
+                    if (droppedSignificantly) {
+                        SmartInsight("Bad Fuel Alert", "Density was too low ($density kg/m³). This directly caused your recent mileage drop.", Severity.DANGER, confidence)
+                    } else {
+                        SmartInsight("Low Fuel Density", "Fuel density was below standard ($density). This can reduce efficiency.", Severity.WARNING, confidence)
+                    }
+                }
+                density > MAX_PETROL_DENSITY_KGM3 -> {
+                    SmartInsight("High Fuel Density", "Density was unusually high ($density kg/m³). Potential adulteration.", Severity.WARNING, confidence)
+                }
+                density in 730.0..755.0 && improved -> {
+                    SmartInsight("Optimal Fuel Quality", "Optimal density ($density kg/m³) yielded excellent mileage. Stick to this pump.", Severity.GOOD, confidence)
+                }
+                else -> null
+            }
+        }
+    }
+
+    class TankEfficiencyEngine {
+        fun analyze(currentTrip: ValidTrip, profile: VehicleLearningProfile, confidence: Float): SmartInsight? {
+            val diff = ((currentTrip.mileage - profile.baselineMileage) / profile.baselineMileage) * 100
+            return when {
+                diff >= SIGNIFICANT_DIFF_THRESHOLD_PCT -> {
+                    SmartInsight("Highly Efficient Tank", "Completed Tank gave ${String.format(java.util.Locale.US, "%.1f", diff)}% better mileage than baseline.", Severity.GOOD, confidence)
+                }
+                diff <= -SIGNIFICANT_DIFF_THRESHOLD_PCT -> {
+                    SmartInsight("Subpar Mileage", "Completed Tank gave ${String.format(java.util.Locale.US, "%.1f", abs(diff))}% worse mileage than baseline.", Severity.WARNING, confidence)
+                }
+                else -> null
+            }
+        }
+    }
+
     class InsightEngine(
         private val vehicleLearningEngine: VehicleLearningEngine = VehicleLearningEngine(),
         private val segmentedBaselineLearner: SegmentedBaselineLearner = SegmentedBaselineLearner(),
         private val liveStateEngine: LiveStateEngine = LiveStateEngine(),
-        private val tankSummaryEngine: TankSummaryEngine = TankSummaryEngine(),
-        private val tripContextEngine: TripContextEngine = TripContextEngine(),
+        private val trendAnalyzer: TrendAnalyzer = TrendAnalyzer(),
+        private val maintenanceEngine: MaintenanceMileageCorrelationEngine = MaintenanceMileageCorrelationEngine(),
+        private val masterInsightBuilder: MasterInsightBuilder = MasterInsightBuilder(),
         private val streakEngine: StreakEngine = StreakEngine(),
-        private val smartAdviceEngine: SmartAdviceEngine = SmartAdviceEngine(),
-        private val mileageAnalyticsEngine: MileageAnalyticsEngine = MileageAnalyticsEngine(),
-        private val maintenanceEngine: MaintenanceCorrelationEngine = MaintenanceCorrelationEngine(),
+        private val ecoSavingsEngine: EcoSavingsEngine = EcoSavingsEngine(),
         private val pumpLearningEngine: PumpLearningEngine = PumpLearningEngine(),
+        private val mileageAnalyticsEngine: MileageAnalyticsEngine = MileageAnalyticsEngine(),
         private val fuelQualityEngine: FuelQualityEngine = FuelQualityEngine(),
         private val tankEfficiencyEngine: TankEfficiencyEngine = TankEfficiencyEngine(),
-        private val ecoSavingsEngine: EcoSavingsEngine = EcoSavingsEngine(),
-        private val seasonalContextEngine: SeasonalContextEngine = SeasonalContextEngine(),
-        private val pumpHopperEngine: PumpHopperEngine = PumpHopperEngine(),
         private val alertSuppressor: AlertSuppressor = AlertSuppressor()
     ) {
 
@@ -650,46 +713,37 @@ object FuelIntelligenceManager {
             logsWithSession: List<FuelLogWithSession>,
             currentOdo: Double,
             tankCapacity: Double,
-            overdueMaintenance: List<String> = emptyList(),
-            recentMaintenance: List<String> = emptyList()
+            maintenanceTasks: List<MaintenanceTask> = emptyList()
         ): DashboardState {
             val validTrips = getValidTrips(logsWithSession)
             val profile = vehicleLearningEngine.learn(validTrips)
-
             val baseline = if (profile != null) segmentedBaselineLearner.learn(validTrips, profile) else null
-            val gauge = liveStateEngine.calculate(currentOdo, tankCapacity, logsWithSession.map { it.fuelLog }, baseline)
 
+            val gauge = liveStateEngine.calculate(currentOdo, tankCapacity, logsWithSession.map { it.fuelLog }, baseline)
             val insights = mutableListOf<SmartInsight>()
+
             if (validTrips.isNotEmpty() && profile != null && baseline != null) {
                 val currentTrip = validTrips.last()
-                val insightsQueue = PriorityQueue<SmartInsight>()
+                val prevTrip = if (validTrips.size > 1) validTrips[validTrips.size - 2] else null
 
-                tankSummaryEngine.analyze(validTrips, baseline)?.let { insightsQueue.add(it) }
+                if (validTrips.size < 2) {
+                    insights.add(
+                        SmartInsight(
+                            title = "Baseline Established \uD83C\uDFAF",
+                            message = "Completed Tank\n${String.format(Locale.US, "%.1f", currentTrip.mileage)} km/l\n\nYou've logged your first complete trip! Keep logging full tanks to unlock smart trends, telemetry analysis, and maintenance predictions.",
+                            severity = Severity.INFO,
+                            confidence = 1.0f
+                        )
+                    )
+                } else {
+                    val trend = trendAnalyzer.analyze(validTrips, baseline)
+                    val correlation = maintenanceEngine.analyze(maintenanceTasks, currentOdo)
+                    val masterInsight = masterInsightBuilder.build(currentTrip, prevTrip, trend, correlation)
 
-                if (currentTrip.tripProfile != TripProfile.SHORT_ERRAND) {
-                    tripContextEngine.analyze(currentTrip, baseline)?.let { insightsQueue.add(it) }
-                    streakEngine.analyze(validTrips, baseline, profile.confidenceScore)?.let { insightsQueue.add(it) }
-                    mileageAnalyticsEngine.analyze(currentTrip, baseline, profile.confidenceScore)?.let { insightsQueue.add(it) }
-                    maintenanceEngine.analyze(validTrips, profile.confidenceScore)?.let { insightsQueue.add(it) }
-                    fuelQualityEngine.analyze(currentTrip, profile, profile.confidenceScore)?.let { insightsQueue.add(it) }
-                    tankEfficiencyEngine.analyze(currentTrip, profile, profile.confidenceScore)?.let { insightsQueue.add(it) }
-                    pumpHopperEngine.analyze(validTrips, profile.confidenceScore)?.let { insightsQueue.add(it) }
+                    insights.add(masterInsight)
 
-                    val seasonalInsight = seasonalContextEngine.analyze(currentTrip, baseline, profile.confidenceScore)
-                    if (seasonalInsight != null) {
-                        insightsQueue.add(seasonalInsight)
-                    } else {
-                        smartAdviceEngine.analyze(validTrips, baseline, overdueMaintenance, recentMaintenance)?.let { insightsQueue.add(it) }
-                    }
-
-                    val pumps = pumpLearningEngine.analyze(validTrips, profile.baselineMileage)
-                    val currentPumpStats = pumps.find { it.pumpName == currentTrip.pumpName }
-                    if (currentPumpStats != null && currentPumpStats.trustScore > 80f && currentPumpStats.totalVisits >= 3) {
-                        insightsQueue.add(SmartInsight("Highly Rated Pump", "${currentPumpStats.pumpName} has an excellent trust score of ${currentPumpStats.trustScore.toInt()}/100.", Severity.INFO, profile.confidenceScore))
-                    }
+                    streakEngine.analyze(validTrips, baseline, profile.confidenceScore)?.let { insights.add(it) }
                 }
-
-                insights.addAll(insightsQueue.distinctBy { it.title }.filterNot { alertSuppressor.shouldSuppress(it, currentTrip, baseline) })
             }
 
             return DashboardState(profile, gauge, insights)

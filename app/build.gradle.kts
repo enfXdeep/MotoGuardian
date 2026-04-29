@@ -124,4 +124,7 @@ dependencies {
     androidTestImplementation(platform(libs.compose.bom))
     androidTestImplementation(libs.compose.ui.test.junit4)
     debugImplementation(libs.compose.ui.test.manifest)
+
+    //WorkManager
+    implementation("androidx.work:work-runtime-ktx:2.9.0")
 }

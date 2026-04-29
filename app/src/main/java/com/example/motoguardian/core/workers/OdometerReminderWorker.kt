@@ -24,11 +24,13 @@ class OdometerReminderWorker(appContext: Context, workerParams: WorkerParameters
             val maintenanceDao = AppDatabase.getDatabase(applicationContext).maintenanceDao()
             val maintenanceRepository = MaintenanceRepository(applicationContext, maintenanceDao)
 
+            // Safe fetch of the latest odometer reading
             val latestReading = maintenanceRepository.getLatestOdometerReadingFlow().firstOrNull()
 
             val shouldNotify = if (latestReading == null) {
-                true // Always notify if there are no readings at all
+                true
             } else {
+                // If it hasn't been updated in 24 hours, fire the notification
                 val oneDayAgo = System.currentTimeMillis() - TimeUnit.DAYS.toMillis(1)
                 latestReading.timestamp < oneDayAgo
             }

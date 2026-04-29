@@ -4,7 +4,7 @@ import android.content.Context
 import androidx.work.CoroutineWorker
 import androidx.work.WorkerParameters
 import com.example.motoguardian.core.database.AppDatabase
-import com.example.motoguardian.core.services.NotificationHelper
+import com.example.motoguardian.core.utils.NotificationUtils
 import com.example.motoguardian.features.mileageexpense.FuelIntelligenceManager
 import kotlinx.coroutines.flow.first
 import java.util.Calendar
@@ -26,6 +26,81 @@ class SmartNotificationWorker(
             val currentOdoObj = db.maintenanceDao().getLatestOdometerReadingFlow().first()
             val currentOdo = currentOdoObj?.odometer?.toDouble() ?: 0.0
 
+            // --- 0. MAINTENANCE REMINDER ENGINE (BULLETPROOF SQLITE QUERY) ---
+            // Bypassing the DAO method guessing by querying the SQLite DB directly.
+            val dueTaskNames = mutableListOf<String>()
+            try {
+                val cursor = db.query("SELECT * FROM maintenance_tasks", null)
+                cursor.use { c ->
+                    val nameIdx = c.getColumnIndex("name")
+                    val intervalKmIdx = c.getColumnIndex("intervalKilometers")
+                    val fallbackKmIdx = c.getColumnIndex("intervalKm")
+                    val lastOdoIdx = c.getColumnIndex("lastCompletedOdometer")
+                    val dateIntervalIdx = c.getColumnIndex("dateInterval")
+                    val lastDateIdx = c.getColumnIndex("lastCompletedDate")
+
+                    while (c.moveToNext()) {
+                        val name = if (nameIdx != -1) c.getString(nameIdx) else "Task"
+
+                        var isMileageDue = false
+                        var isTimeDue = false
+
+                        // Check Mileage
+                        val intKm = when {
+                            intervalKmIdx != -1 -> c.getInt(intervalKmIdx)
+                            fallbackKmIdx != -1 -> c.getInt(fallbackKmIdx)
+                            else -> 0
+                        }
+                        val lastOdo = if (lastOdoIdx != -1) c.getInt(lastOdoIdx) else 0
+
+                        if (intKm > 0) {
+                            val nextDueOdo = lastOdo + intKm
+                            if ((nextDueOdo - currentOdo) <= 100) { // Alert if within 100km of being due
+                                isMileageDue = true
+                            }
+                        }
+
+                        // Check Time
+                        val intDays = if (dateIntervalIdx != -1) c.getInt(dateIntervalIdx) else 0
+                        val lastDate = if (lastDateIdx != -1 && !c.isNull(lastDateIdx)) c.getLong(lastDateIdx) else 0L
+
+                        if (intDays > 0 && lastDate > 0L) {
+                            val cal = Calendar.getInstance()
+                            cal.timeInMillis = lastDate
+                            cal.add(Calendar.DAY_OF_YEAR, intDays)
+                            val dueDate = cal.time
+
+                            // Alert if the due date is within the next 3 days or already passed
+                            val threeDaysFromNow = Calendar.getInstance().apply { add(Calendar.DAY_OF_YEAR, 3) }.time
+                            if (dueDate.before(threeDaysFromNow)) {
+                                isTimeDue = true
+                            }
+                        }
+
+                        if (isMileageDue || isTimeDue) {
+                            dueTaskNames.add(name)
+                        }
+                    }
+                }
+            } catch (e: Exception) {
+                e.printStackTrace()
+            }
+
+            // If we found due tasks, fire the native Push Notification
+            if (dueTaskNames.isNotEmpty()) {
+                val taskNamesStr = dueTaskNames.take(2).joinToString(", ")
+                val moreText = if (dueTaskNames.size > 2) " and ${dueTaskNames.size - 2} more" else ""
+                val message = "Time to check your $taskNamesStr$moreText!"
+
+                // Prevent spamming maintenance notifications (once a day maximum)
+                val lastMaintNotif = prefs.getLong("last_maint_notif", 0)
+                if (System.currentTimeMillis() - lastMaintNotif > TimeUnit.DAYS.toMillis(1)) {
+                    NotificationUtils.showMaintenanceReminder(context, "Maintenance Due \uD83D\uDD27", message)
+                    prefs.edit().putLong("last_maint_notif", System.currentTimeMillis()).apply()
+                }
+            }
+
+            // Guard against empty logs for the rest of the analytics
             if (logsWithSession.isEmpty()) return Result.success()
 
             // 1. FILL-UP REMINDER (VIRTUAL GAUGE)
@@ -33,7 +108,7 @@ class SmartNotificationWorker(
             val profile = FuelIntelligenceManager.VehicleLearningEngine().learn(validTrips)
             val baseline = if (profile != null) FuelIntelligenceManager.SegmentedBaselineLearner().learn(validTrips, profile) else null
 
-            // Assume default 14L tank if we don't inject ProfileViewModel here
+            // Assume default 14L tank
             val gauge = FuelIntelligenceManager.LiveStateEngine().calculate(currentOdo, 14.0, allLogs, baseline)
 
             // If under 15% AND we have less than 40km range
@@ -41,7 +116,7 @@ class SmartNotificationWorker(
                 val lastLowFuelNotif = prefs.getLong("last_low_fuel_notif", 0)
                 // Only warn once every 24 hours to prevent spam
                 if (System.currentTimeMillis() - lastLowFuelNotif > TimeUnit.DAYS.toMillis(1)) {
-                    NotificationHelper.showLowFuelWarning(context, gauge.rangeKm)
+                    NotificationUtils.showLowFuelWarning(context, gauge.rangeKm)
                     prefs.edit().putLong("last_low_fuel_notif", System.currentTimeMillis()).apply()
                 }
             }
@@ -54,7 +129,7 @@ class SmartNotificationWorker(
                 // Notify at exact milestones (3, 5, 10 tanks) so we don't spam every single tank
                 if (streakResult.currentGoodStreak >= 3 && streakResult.currentGoodStreak != lastNotifiedStreak) {
                     if (streakResult.currentGoodStreak % 2 != 0 || streakResult.currentGoodStreak == 10) {
-                        NotificationHelper.showStreakCelebration(context, streakResult.currentGoodStreak)
+                        NotificationUtils.showStreakCelebration(context, streakResult.currentGoodStreak)
                         prefs.edit().putInt("last_notified_streak", streakResult.currentGoodStreak).apply()
                     }
                 }
@@ -84,7 +159,7 @@ class SmartNotificationWorker(
                     }
 
                     if (weeklyDistance > 0 || weeklySpent > 0) {
-                        NotificationHelper.showWeeklySummary(context, weeklyDistance, weeklySpent, weeklyAvg)
+                        NotificationUtils.showWeeklySummary(context, weeklyDistance, weeklySpent, weeklyAvg)
                         prefs.edit().putLong("last_weekly_notif", System.currentTimeMillis()).apply()
                     }
                 }
@@ -95,7 +170,7 @@ class SmartNotificationWorker(
             if (Math.random() < 0.05) {
                 val lastPriceNotif = prefs.getLong("last_price_notif", 0)
                 if (System.currentTimeMillis() - lastPriceNotif > TimeUnit.DAYS.toMillis(3)) {
-                    NotificationHelper.showPriceAlertMock(context)
+                    NotificationUtils.showPriceAlertMock(context)
                     prefs.edit().putLong("last_price_notif", System.currentTimeMillis()).apply()
                 }
             }

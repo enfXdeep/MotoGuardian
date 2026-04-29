@@ -14,7 +14,7 @@ import androidx.core.content.ContextCompat
 import androidx.work.ExistingPeriodicWorkPolicy
 import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
-import com.example.motoguardian.core.services.NotificationHelper
+import com.example.motoguardian.core.utils.NotificationUtils
 import com.example.motoguardian.core.workers.SmartNotificationWorker
 import com.example.motoguardian.features.sos.SosViewModel
 import com.example.motoguardian.navigation.AppNavHost
@@ -31,7 +31,7 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
 
         // 1. Create the Notification Channel for Smart Insights
-        NotificationHelper.createChannel(this)
+        NotificationUtils.createNotificationChannels(this)
 
         // 2. Request Notification Permissions for Android 13+ (TIRAMISU)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -53,7 +53,10 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun scheduleSmartNotifications() {
-        val workRequest = PeriodicWorkRequestBuilder<SmartNotificationWorker>(12, TimeUnit.HOURS).build()
+        val workRequest = PeriodicWorkRequestBuilder<SmartNotificationWorker>(12, TimeUnit.HOURS)
+            .setInitialDelay(15, TimeUnit.MINUTES) // Delay so it doesn't bog down app launch
+            .build()
+
         WorkManager.getInstance(this).enqueueUniquePeriodicWork(
             "SmartNotificationsWorker",
             ExistingPeriodicWorkPolicy.KEEP, // KEEP ensures we don't reset the timer if it's already scheduled

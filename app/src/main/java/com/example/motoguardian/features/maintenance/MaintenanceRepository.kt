@@ -20,6 +20,10 @@ class MaintenanceRepository(
     fun getAllMaintenanceTasks(): Flow<List<MaintenanceTask>> =
         maintenanceDao.getAllMaintenanceTasks()
 
+    // --- NEW: Clean, direct fetch for the Intelligence Engine ---
+    suspend fun getAllTasksList(): List<MaintenanceTask> =
+        maintenanceDao.getAllTasksList()
+
     suspend fun addMaintenanceTask(task: MaintenanceTask): Long {
         val newOdo = task.lastCompletedOdometer
         if (newOdo > 0) {
@@ -43,7 +47,6 @@ class MaintenanceRepository(
     private suspend fun saveOdometerReading(odometer: Int, source: String) {
         val latestOdo = getLatestOdometerValue().firstOrNull() ?: 0
         if (odometer >= latestOdo) {
-            // FIXED: Using 'timestamp' instead of 'date'
             val reading = OdometerReading(
                 odometer = odometer,
                 source = source,
@@ -65,12 +68,10 @@ class MaintenanceRepository(
         return maintenanceDao.getLatestOdometerReadingFlow()
     }
 
-    // --- FIXED LOGIC ---
     fun getAverageDailyMileage(): Flow<Double> {
         return maintenanceDao.getAllOdometerReadings().map { readings ->
             if (readings.size < 2) return@map 0.0
 
-            // FIXED: Using 'timestamp' and explicit Double conversion
             val sortedReadings = readings.sortedBy { it.timestamp }
             val firstReading = sortedReadings.first()
             val lastReading = sortedReadings.last()
