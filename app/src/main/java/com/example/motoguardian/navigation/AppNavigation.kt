@@ -50,7 +50,7 @@ import com.example.motoguardian.features.maintenance.MaintenanceViewModel
 import com.example.motoguardian.features.mileageexpense.FuelMonitorScreen
 import com.example.motoguardian.features.mileageexpense.MileageExpenseScreen
 import com.example.motoguardian.features.mileageexpense.MileageExpenseViewModel
-import com.example.motoguardian.features.profile.MyMotorcycleScreen
+import com.example.motoguardian.features.profile.DocumentsScreen
 import com.example.motoguardian.features.profile.ProfileScreen
 import com.example.motoguardian.features.rides.NearbyPlacesViewModel
 import com.example.motoguardian.features.rides.NearbyPlacesViewModelFactory
@@ -71,13 +71,11 @@ sealed class Screen(val route: String) {
     data object Maintenance : Screen("maintenance_screen")
     data object AddTask : Screen("add_task_screen")
     data object Profile : Screen("profile_screen")
+    data object Documents : Screen("documents_screen") // NEW ROUTE
     data object Rides : Screen("rides_screen")
     data object RidePlanner : Screen("ride_planner_screen?rideId={rideId}")
     data object SavedRides : Screen("saved_rides?type={type}")
-
-    // NEW ROUTES
     data object FuelMonitor : Screen("fuel_monitor_screen")
-    data object MyMotorcycle : Screen("my_motorcycle_screen")
 }
 
 // --- 2. Navigation Items ---
@@ -169,7 +167,6 @@ fun AppNavHost(sosViewModel: SosViewModel) {
         Screen.MileageExpense.route,
         Screen.Maintenance.route,
         Screen.Profile.route,
-        // Added FuelMonitor so bottom bar stays visible
         Screen.FuelMonitor.route
     )
 
@@ -183,7 +180,6 @@ fun AppNavHost(sosViewModel: SosViewModel) {
                         navController.navigate(route) {
                             popUpTo(navController.graph.findStartDestination().id) { saveState = true }
                             launchSingleTop = true
-                            // FIX: Do not restore state for Dashboard to ensure it resets to top
                             restoreState = route != Screen.Dashboard.route
                         }
                     }
@@ -207,7 +203,6 @@ fun AppNavHost(sosViewModel: SosViewModel) {
             composable(Screen.Settings.route) { SettingsScreen(navController) }
             composable(Screen.MileageExpense.route) { MileageExpenseScreen(navController, mileageExpenseViewModel) }
 
-            // New Screens
             composable(Screen.FuelMonitor.route) {
                 FuelMonitorScreen(
                     onNavigateBack = { navController.popBackStack() },
@@ -215,13 +210,15 @@ fun AppNavHost(sosViewModel: SosViewModel) {
                     viewModel = mileageExpenseViewModel
                 )
             }
-            composable(Screen.MyMotorcycle.route) {
-                MyMotorcycleScreen(onNavigateBack = { navController.popBackStack() })
-            }
+
+            // Profile Route
+            composable(Screen.Profile.route) { ProfileScreen(navController) }
+
+            // NEW: Documents Route
+            composable(Screen.Documents.route) { DocumentsScreen(navController) }
 
             composable(Screen.Maintenance.route) { MaintenanceScreen(navController) }
             composable(Screen.AddTask.route) { AddTaskScreen(navController) }
-            composable(Screen.Profile.route) { ProfileScreen(navController) }
             composable(Screen.Rides.route) { RidesScreen(navController, weatherViewModel, nearbyPlacesViewModel, savedRidesViewModel) }
 
             composable(
@@ -241,7 +238,7 @@ fun AppNavHost(sosViewModel: SosViewModel) {
                 val type = backStackEntry.arguments?.getString("type") ?: "all"
                 SavedRidesScreen(
                     navController = navController,
-                    viewType = type // <--- Explicitly naming it fixes the crash!
+                    viewType = type
                 )
             }
         }

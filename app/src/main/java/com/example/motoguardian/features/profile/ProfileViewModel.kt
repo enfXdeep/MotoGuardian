@@ -1,6 +1,8 @@
 package com.example.motoguardian.features.profile
 
 import android.app.Application
+import android.content.Intent
+import android.net.Uri
 import androidx.datastore.preferences.core.doublePreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.longPreferencesKey
@@ -57,6 +59,9 @@ class ProfileViewModel(application: Application) : AndroidViewModel(application)
     private val KEY_ENGINE_CC = stringPreferencesKey("engine_cc")
     private val KEY_TANK_CAPACITY = doublePreferencesKey("tank_capacity")
 
+    private val KEY_RIDER_IMAGE_URI = stringPreferencesKey("rider_image_uri")
+    private val KEY_BIKE_IMAGE_URI = stringPreferencesKey("bike_image_uri")
+
     private val KEY_INS1_COMPANY = stringPreferencesKey("ins1_company")
     private val KEY_INS1_DOC = stringPreferencesKey("ins1_doc")
     private val KEY_INS1_EXPIRY = longPreferencesKey("ins1_expiry")
@@ -80,7 +85,14 @@ class ProfileViewModel(application: Application) : AndroidViewModel(application)
     val currentOdometer: StateFlow<Int> = odometerRepository.currentOdometer
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), 0)
 
-    // 2. Bike Details from DataStore
+    // 2. Images from DataStore
+    val riderImageUri: StateFlow<String?> = dataStore.data.map { it[KEY_RIDER_IMAGE_URI] }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
+
+    val bikeImageUri: StateFlow<String?> = dataStore.data.map { it[KEY_BIKE_IMAGE_URI] }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
+
+    // 3. Bike Details from DataStore
     val bikeDetails: StateFlow<BikeDetails> = dataStore.data.map { prefs ->
         BikeDetails(
             plate = prefs[KEY_BIKE_PLATE] ?: "",
@@ -92,7 +104,7 @@ class ProfileViewModel(application: Application) : AndroidViewModel(application)
         )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), BikeDetails())
 
-    // 3. Compliance Dates from DataStore
+    // 4. Compliance Dates from DataStore
     val complianceDetails: StateFlow<ComplianceDetails> = dataStore.data.map { prefs ->
         ComplianceDetails(
             ins1Company = prefs[KEY_INS1_COMPANY] ?: "",
@@ -110,7 +122,7 @@ class ProfileViewModel(application: Application) : AndroidViewModel(application)
         )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), ComplianceDetails())
 
-    // 4. Real Safety Score (Calculated from GPS History)
+    // 5. Real Safety Score (Calculated from GPS History)
     val riderProfile: StateFlow<RidingBehaviorEngine.RidingProfile?> = db.rideSessionDao().getAllRideSessions()
         .map { sessions ->
             RidingBehaviorEngine.analyzeRider(sessions.filter { it.isSaved })
@@ -123,6 +135,32 @@ class ProfileViewModel(application: Application) : AndroidViewModel(application)
     fun updateOdometer(newOdo: Int) {
         viewModelScope.launch(Dispatchers.IO) {
             odometerRepository.forceCorrectOdometer(newOdo)
+        }
+    }
+
+    fun saveRiderImage(uri: Uri) {
+        viewModelScope.launch {
+            try {
+                getApplication<Application>().contentResolver.takePersistableUriPermission(
+                    uri, Intent.FLAG_GRANT_READ_URI_PERMISSION
+                )
+            } catch (e: SecurityException) {
+                // Ignore if it's from a non-persistable provider (like Google Photos temp cache)
+            }
+            dataStore.edit { it[KEY_RIDER_IMAGE_URI] = uri.toString() }
+        }
+    }
+
+    fun saveBikeImage(uri: Uri) {
+        viewModelScope.launch {
+            try {
+                getApplication<Application>().contentResolver.takePersistableUriPermission(
+                    uri, Intent.FLAG_GRANT_READ_URI_PERMISSION
+                )
+            } catch (e: SecurityException) {
+                // Ignore
+            }
+            dataStore.edit { it[KEY_BIKE_IMAGE_URI] = uri.toString() }
         }
     }
 

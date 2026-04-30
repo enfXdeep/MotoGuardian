@@ -1,9 +1,12 @@
 package com.example.motoguardian.features.profile
 
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -22,6 +25,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
@@ -29,17 +33,17 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.NavController
+import coil.compose.AsyncImage
 import com.example.motoguardian.core.ride.RidingBehaviorEngine
-import java.text.SimpleDateFormat
-import java.util.Date
+import com.example.motoguardian.navigation.Screen
 import java.util.Locale
-import java.util.concurrent.TimeUnit
 
 // --- Custom Semantic Colors for Gamification/Status ---
 private val Emerald = Color(0xFF10B981)
 private val Amber = Color(0xFFF59E0B)
 private val Cyan = Color(0xFF06B6D4)
 private val Rose = Color(0xFFF43F5E)
+private val Purple = Color(0xFF8B5CF6) // Added for Gamification/Trophy
 
 @Composable
 fun ProfileScreen(
@@ -49,8 +53,10 @@ fun ProfileScreen(
     // --- REAL STATE FROM VIEWMODEL ---
     val odometer by viewModel.currentOdometer.collectAsState()
     val bikeDetails by viewModel.bikeDetails.collectAsState()
-    val compliance by viewModel.complianceDetails.collectAsState()
     val riderProfile by viewModel.riderProfile.collectAsState()
+
+    val riderImageUri by viewModel.riderImageUri.collectAsState()
+    val bikeImageUri by viewModel.bikeImageUri.collectAsState()
 
     // --- LOCAL UI STATE ---
     var riderName by remember { mutableStateOf("MotoGuardian Rider") }
@@ -64,7 +70,14 @@ fun ProfileScreen(
     var tempRiderName by remember { mutableStateOf(riderName) }
     var tempRiderLocation by remember { mutableStateOf(riderLocation) }
 
-    // Sync temp state when editing starts so fields aren't empty
+    val riderImagePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        uri?.let { viewModel.saveRiderImage(it) }
+    }
+
+    val bikeImagePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        uri?.let { viewModel.saveBikeImage(it) }
+    }
+
     LaunchedEffect(isEditingBike) {
         if (isEditingBike) {
             tempBikeDetails = bikeDetails
@@ -100,7 +113,11 @@ fun ProfileScreen(
             .background(MaterialTheme.colorScheme.background)
             .statusBarsPadding()
     ) {
-        ProfileHeader(onNavigateBack = { navController.popBackStack() })
+        ProfileHeader(
+            onNavigateBack = { navController.popBackStack() },
+            onNavigateSettings = { navController.navigate(Screen.Settings.route) },
+            onShareProfile = { /* TODO: Implement Share functionality */ }
+        )
 
         Column(
             modifier = Modifier
@@ -111,7 +128,20 @@ fun ProfileScreen(
         ) {
             Spacer(modifier = Modifier.height(4.dp))
 
-            RiderProfileSection(odometer, riderProfile, riderName, riderLocation)
+            RiderProfileSection(
+                odometer = odometer,
+                riderProfile = riderProfile,
+                riderName = riderName,
+                riderLocation = riderLocation,
+                riderImageUri = riderImageUri,
+                onEditPhoto = { riderImagePicker.launch(arrayOf("image/*")) }
+            )
+
+            // --- MOCKUP: MEDICAL ID ---
+            MedicalIdMockupCard()
+
+            // --- MOCKUP: TROPHY ROOM ---
+            TrophyRoomMockupSection()
 
             GarageSectionHeader(
                 isEditing = isEditingBike,
@@ -130,7 +160,11 @@ fun ProfileScreen(
                     onBikeDetailsChange = { tempBikeDetails = it }
                 )
             } else {
-                HeroBikeCard(details = bikeDetails)
+                HeroBikeCard(
+                    details = bikeDetails,
+                    bikeImageUri = bikeImageUri,
+                    onEditPhoto = { bikeImagePicker.launch(arrayOf("image/*")) }
+                )
 
                 OdometerSection(
                     isEditing = isEditingOdo,
@@ -144,10 +178,39 @@ fun ProfileScreen(
 
                 SpecsGrid(details = bikeDetails)
 
-                ComplianceSection(
-                    compliance = compliance,
-                    viewModel = viewModel
-                )
+                // --- MOCKUP: DEEP IDENTIFIERS ---
+                VehicleIdentifiersMockupCard()
+
+                Card(
+                    modifier = Modifier.fillMaxWidth().clickable { navController.navigate(Screen.Documents.route) },
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                    shape = RoundedCornerShape(16.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(20.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Box(
+                                modifier = Modifier.size(48.dp).background(Cyan.copy(alpha = 0.1f), RoundedCornerShape(12.dp)),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(Icons.Rounded.FolderSpecial, contentDescription = null, tint = Cyan, modifier = Modifier.size(24.dp))
+                            }
+                            Spacer(modifier = Modifier.width(16.dp))
+                            Column {
+                                Text("My Documents", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurface)
+                                Text("Insurance, RC, PUC & License", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                        }
+                        Icon(Icons.Rounded.ChevronRight, contentDescription = "View", tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                }
+
+                // --- MOCKUP: GEAR LOCKER ---
+                GearLockerMockupSection()
             }
 
             Spacer(modifier = Modifier.height(80.dp))
@@ -156,7 +219,7 @@ fun ProfileScreen(
 }
 
 @Composable
-private fun ProfileHeader(onNavigateBack: () -> Unit) {
+private fun ProfileHeader(onNavigateBack: () -> Unit, onNavigateSettings: () -> Unit, onShareProfile: () -> Unit) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -179,27 +242,198 @@ private fun ProfileHeader(onNavigateBack: () -> Unit) {
             )
         }
 
-        IconButton(
-            onClick = { /* Settings handled in Dashboard usually */ },
-            colors = IconButtonDefaults.iconButtonColors(
-                containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)
-            )
-        ) {
-            Icon(
-                imageVector = Icons.Rounded.Settings,
-                contentDescription = "Settings",
-                tint = MaterialTheme.colorScheme.onSurfaceVariant
-            )
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            // NEW SHARE ICON
+            IconButton(
+                onClick = onShareProfile,
+                colors = IconButtonDefaults.iconButtonColors(
+                    containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)
+                )
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Share,
+                    contentDescription = "Share Profile",
+                    tint = Cyan
+                )
+            }
+            IconButton(
+                onClick = onNavigateSettings,
+                colors = IconButtonDefaults.iconButtonColors(
+                    containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)
+                )
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Settings,
+                    contentDescription = "Settings",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
         }
     }
 }
+
+// ==========================================
+// 🚨 MOCKUP COMPONENTS START HERE 🚨
+// ==========================================
+
+@Composable
+private fun MedicalIdMockupCard() {
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(16.dp),
+        color = Rose.copy(alpha = 0.05f),
+        border = BorderStroke(1.dp, Rose.copy(alpha = 0.3f))
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(16.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Box(
+                    modifier = Modifier.size(40.dp).background(Rose.copy(alpha = 0.15f), RoundedCornerShape(10.dp)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(Icons.Rounded.MedicalServices, contentDescription = null, tint = Rose, modifier = Modifier.size(20.dp))
+                }
+                Spacer(modifier = Modifier.width(16.dp))
+                Column {
+                    Text("Emergency Medical ID", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, color = Rose)
+                    Text("Blood: O+ • No Allergies", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurface)
+                }
+            }
+            Icon(Icons.Rounded.ChevronRight, contentDescription = "Edit", tint = Rose.copy(alpha = 0.5f))
+        }
+    }
+}
+
+@Composable
+private fun TrophyRoomMockupSection() {
+    Column {
+        Text("TROPHY ROOM", style = MaterialTheme.typography.labelSmall, color = Purple, fontWeight = FontWeight.Bold, modifier = Modifier.padding(start = 4.dp, bottom = 12.dp))
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            // Stat Box 1
+            Surface(modifier = Modifier.weight(1f), shape = RoundedCornerShape(16.dp), color = MaterialTheme.colorScheme.surface, border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)) {
+                Column(modifier = Modifier.padding(16.dp)) {
+                    Icon(Icons.Rounded.ElectricBolt, contentDescription = null, tint = Amber, modifier = Modifier.size(20.dp))
+                    Spacer(modifier = Modifier.height(12.dp))
+                    Text("Top Speed", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text("142 km/h", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Black, color = MaterialTheme.colorScheme.onSurface)
+                }
+            }
+            // Stat Box 2
+            Surface(modifier = Modifier.weight(1f), shape = RoundedCornerShape(16.dp), color = MaterialTheme.colorScheme.surface, border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)) {
+                Column(modifier = Modifier.padding(16.dp)) {
+                    Icon(Icons.Rounded.Map, contentDescription = null, tint = Cyan, modifier = Modifier.size(20.dp))
+                    Spacer(modifier = Modifier.height(12.dp))
+                    Text("Longest Trip", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text("450 km", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Black, color = MaterialTheme.colorScheme.onSurface)
+                }
+            }
+            // Stat Box 3
+            Surface(modifier = Modifier.weight(1f), shape = RoundedCornerShape(16.dp), color = MaterialTheme.colorScheme.surface, border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)) {
+                Column(modifier = Modifier.padding(16.dp)) {
+                    Icon(Icons.Rounded.Timer, contentDescription = null, tint = Emerald, modifier = Modifier.size(20.dp))
+                    Spacer(modifier = Modifier.height(12.dp))
+                    Text("Saddle Time", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text("124 hrs", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Black, color = MaterialTheme.colorScheme.onSurface)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun VehicleIdentifiersMockupCard() {
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(16.dp),
+        color = MaterialTheme.colorScheme.surface,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+    ) {
+        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                Column {
+                    Text("CHASSIS / VIN NUMBER", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text("ME3ER2345J109283", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurface)
+                }
+                IconButton(onClick = { /* Copy to clipboard */ }) {
+                    Icon(Icons.Rounded.ContentCopy, contentDescription = "Copy", tint = Cyan, modifier = Modifier.size(20.dp))
+                }
+            }
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                Column {
+                    Text("ENGINE NUMBER", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text("R45-89302-X", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurface)
+                }
+                IconButton(onClick = { /* Copy to clipboard */ }) {
+                    Icon(Icons.Rounded.ContentCopy, contentDescription = "Copy", tint = Cyan, modifier = Modifier.size(20.dp))
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun GearLockerMockupSection() {
+    Column {
+        Text("GEAR LOCKER", style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold, letterSpacing = 1.sp), color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(start = 4.dp, bottom = 12.dp))
+
+        Row(
+            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            // Gear 1
+            Surface(modifier = Modifier.width(160.dp), shape = RoundedCornerShape(16.dp), color = MaterialTheme.colorScheme.surface, border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)) {
+                Column(modifier = Modifier.padding(16.dp)) {
+                    Box(modifier = Modifier.size(40.dp).background(MaterialTheme.colorScheme.surfaceVariant, CircleShape), contentAlignment = Alignment.Center) {
+                        Icon(Icons.Rounded.Security, contentDescription = null, tint = MaterialTheme.colorScheme.onSurface)
+                    }
+                    Spacer(modifier = Modifier.height(12.dp))
+                    Text("AGV K3 Helmet", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurface)
+                    Text("Purchased: 2022", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Text("2 yrs old - Safe", style = MaterialTheme.typography.labelSmall, color = Emerald, fontWeight = FontWeight.Bold)
+                }
+            }
+            // Gear 2
+            Surface(modifier = Modifier.width(160.dp), shape = RoundedCornerShape(16.dp), color = MaterialTheme.colorScheme.surface, border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)) {
+                Column(modifier = Modifier.padding(16.dp)) {
+                    Box(modifier = Modifier.size(40.dp).background(MaterialTheme.colorScheme.surfaceVariant, CircleShape), contentAlignment = Alignment.Center) {
+                        Icon(Icons.Rounded.Checkroom, contentDescription = null, tint = MaterialTheme.colorScheme.onSurface)
+                    }
+                    Spacer(modifier = Modifier.height(12.dp))
+                    Text("Alpinestars Jacket", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurface)
+                    Text("Purchased: 2023", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Text("1 yr old - Safe", style = MaterialTheme.typography.labelSmall, color = Emerald, fontWeight = FontWeight.Bold)
+                }
+            }
+            // Add Gear Button
+            Surface(modifier = Modifier.width(100.dp).height(140.dp).clickable { /* Add Gear */ }, shape = RoundedCornerShape(16.dp), color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f), border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha=0.5f))) {
+                Column(modifier = Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
+                    Icon(Icons.Rounded.Add, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Text("Add Gear", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, fontWeight = FontWeight.Bold)
+                }
+            }
+        }
+    }
+}
+
+// ==========================================
+// END MOCKUPS. ORIGINAL CODE RESUMES.
+// ==========================================
 
 @Composable
 private fun RiderProfileSection(
     odometer: Int,
     riderProfile: RidingBehaviorEngine.RidingProfile?,
     riderName: String,
-    riderLocation: String
+    riderLocation: String,
+    riderImageUri: String?,
+    onEditPhoto: () -> Unit
 ) {
     Surface(
         modifier = Modifier.fillMaxWidth(),
@@ -222,7 +456,16 @@ private fun RiderProfileSection(
                         .border(4.dp, MaterialTheme.colorScheme.background, CircleShape),
                     contentAlignment = Alignment.Center
                 ) {
-                    Icon(imageVector = Icons.Rounded.Person, contentDescription = "Profile", tint = Color.White, modifier = Modifier.size(40.dp))
+                    if (riderImageUri != null) {
+                        AsyncImage(
+                            model = riderImageUri,
+                            contentDescription = "Profile Photo",
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    } else {
+                        Icon(imageVector = Icons.Rounded.Person, contentDescription = "Profile", tint = Color.White, modifier = Modifier.size(40.dp))
+                    }
                 }
                 Box(
                     modifier = Modifier
@@ -232,7 +475,7 @@ private fun RiderProfileSection(
                         .clip(CircleShape)
                         .background(MaterialTheme.colorScheme.surfaceVariant)
                         .border(2.dp, MaterialTheme.colorScheme.background, CircleShape)
-                        .clickable { /* Update Avatar future feature */ },
+                        .clickable { onEditPhoto() },
                     contentAlignment = Alignment.Center
                 ) {
                     Icon(imageVector = Icons.Rounded.CameraAlt, contentDescription = "Edit Avatar", tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(14.dp))
@@ -417,7 +660,11 @@ fun StyledTextField(
 }
 
 @Composable
-private fun HeroBikeCard(details: BikeDetails) {
+private fun HeroBikeCard(
+    details: BikeDetails,
+    bikeImageUri: String?,
+    onEditPhoto: () -> Unit
+) {
     Box(
         modifier = Modifier
             .fillMaxWidth()
@@ -426,12 +673,33 @@ private fun HeroBikeCard(details: BikeDetails) {
             .background(brush = Brush.linearGradient(colors = listOf(MaterialTheme.colorScheme.surfaceVariant, MaterialTheme.colorScheme.surface)))
             .border(width = 1.dp, color = MaterialTheme.colorScheme.outlineVariant, shape = RoundedCornerShape(24.dp))
     ) {
-        Icon(imageVector = Icons.Rounded.CameraAlt, contentDescription = "Bike Photo", modifier = Modifier.size(48.dp).align(Alignment.Center), tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f))
+        if (bikeImageUri != null) {
+            AsyncImage(
+                model = bikeImageUri,
+                contentDescription = "Bike Photo",
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize()
+            )
+        } else {
+            Icon(imageVector = Icons.Rounded.CameraAlt, contentDescription = "Bike Photo", modifier = Modifier.size(48.dp).align(Alignment.Center), tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f))
+        }
 
         Box(
             modifier = Modifier.fillMaxWidth().fillMaxHeight(0.7f).align(Alignment.BottomCenter)
                 .background(brush = Brush.verticalGradient(colors = listOf(Color.Transparent, Color.Black.copy(alpha = 0.8f))))
         )
+
+        Box(
+            modifier = Modifier
+                .align(Alignment.TopEnd)
+                .padding(16.dp)
+                .background(Color.Black.copy(alpha = 0.6f), CircleShape)
+                .border(1.dp, Color.White.copy(alpha = 0.2f), CircleShape)
+                .clickable { onEditPhoto() }
+                .padding(10.dp)
+        ) {
+            Icon(Icons.Rounded.CameraAlt, contentDescription = "Change Photo", tint = Color.White, modifier = Modifier.size(16.dp))
+        }
 
         Column(modifier = Modifier.align(Alignment.BottomStart).fillMaxWidth().padding(16.dp)) {
             Surface(color = Amber, shape = RoundedCornerShape(6.dp), modifier = Modifier.padding(bottom = 8.dp)) {
@@ -488,16 +756,14 @@ private fun OdometerSection(
                     Text("Update", style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold))
                 }
             } else {
-                // --- EDIT MODE (Perfectly Matched to Mockup) ---
+                // --- EDIT MODE ---
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                     Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
-                        // Graph Icon inside dark square
                         Box(modifier = Modifier.size(56.dp).clip(RoundedCornerShape(16.dp)).background(Color(0xFF1E293B)).border(1.dp, Color(0xFF334155), RoundedCornerShape(16.dp)), contentAlignment = Alignment.Center) {
                             Icon(imageVector = Icons.Rounded.Timeline, contentDescription = "Edit Odo", tint = Cyan, modifier = Modifier.size(28.dp))
                         }
                         Spacer(modifier = Modifier.width(16.dp))
 
-                        // Text Field Input
                         Column(modifier = Modifier.padding(end = 16.dp)) {
                             Text("NEW READING", style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold, color = Cyan))
                             Spacer(modifier = Modifier.height(4.dp))
@@ -517,7 +783,6 @@ private fun OdometerSection(
                         }
                     }
 
-                    // Action Buttons (Stacked tightly on the right)
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.width(80.dp)) {
                         Button(
                             onClick = onSaveClick,
@@ -560,341 +825,6 @@ private fun SpecItem(modifier: Modifier = Modifier, label: String, value: String
             Text(label, style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold, letterSpacing = 1.sp), color = MaterialTheme.colorScheme.onSurfaceVariant)
             Spacer(modifier = Modifier.height(4.dp))
             Text(value.ifBlank { "--" }, style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold), color = MaterialTheme.colorScheme.onSurface)
-        }
-    }
-}
-
-// --- Dynamic Date Math for Compliance Status ---
-private fun getComplianceStatus(expiryDate: Long?, docNum: String): Triple<String, String, Color> {
-    val docStr = if (docNum.isNotBlank()) "$docNum • " else ""
-    if (expiryDate == null) return Triple("NOT SET", "${docStr}Tap to add details", Color.Gray)
-    val now = System.currentTimeMillis()
-    val daysLeft = TimeUnit.MILLISECONDS.toDays(expiryDate - now)
-    val dateStr = SimpleDateFormat("dd MMM yyyy", Locale.getDefault()).format(Date(expiryDate))
-
-    val subtitle = "${docStr}Expires: $dateStr"
-
-    return when {
-        daysLeft < 0 -> Triple("EXPIRED", "${docStr}Expired on $dateStr", Rose)
-        daysLeft <= 30 -> Triple("DUE SOON", "${docStr}Expires in $daysLeft days", Amber)
-        else -> Triple("ACTIVE", subtitle, Emerald)
-    }
-}
-
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-private fun ComplianceSection(
-    compliance: ComplianceDetails,
-    viewModel: ProfileViewModel
-) {
-    var editDocType by remember { mutableStateOf<String?>(null) }
-
-    val ins1Status = getComplianceStatus(compliance.ins1Expiry, compliance.ins1DocNum)
-    val ins3Status = getComplianceStatus(compliance.ins3Expiry, compliance.ins3DocNum)
-    val pucStatus = getComplianceStatus(compliance.pucExpiry, compliance.pucDocNum)
-    val rcStatus = getComplianceStatus(compliance.rcExpiry, compliance.rcDocNum)
-    val licenseStatus = getComplianceStatus(compliance.licenseExpiry, compliance.licenseDocNum)
-
-    Column {
-        Text("STATUS & DOCUMENTS", style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold, letterSpacing = 1.sp), color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(start = 4.dp, bottom = 12.dp))
-        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            val ins1Title = if (compliance.ins1Company.isNotEmpty()) "1st Party Ins (${compliance.ins1Company})" else "1st Party Insurance"
-            StatusCard(
-                icon = Icons.Rounded.Shield,
-                title = ins1Title,
-                subtitle = ins1Status.second,
-                statusText = ins1Status.first,
-                statusColor = ins1Status.third,
-                onClick = { editDocType = "INS1" }
-            )
-
-            val ins3Title = if (compliance.ins3Company.isNotEmpty()) "3rd Party Ins (${compliance.ins3Company})" else "3rd Party Insurance"
-            StatusCard(
-                icon = Icons.Rounded.HealthAndSafety,
-                title = ins3Title,
-                subtitle = ins3Status.second,
-                statusText = ins3Status.first,
-                statusColor = ins3Status.third,
-                onClick = { editDocType = "INS3" }
-            )
-
-            StatusCard(
-                icon = Icons.Rounded.Air,
-                title = "Emissions (PUC)",
-                subtitle = pucStatus.second,
-                statusText = pucStatus.first,
-                statusColor = pucStatus.third,
-                onClick = { editDocType = "PUC" }
-            )
-
-            StatusCard(
-                icon = Icons.Rounded.Article,
-                title = "Registration (RC)",
-                subtitle = rcStatus.second,
-                statusText = rcStatus.first,
-                statusColor = rcStatus.third,
-                onClick = { editDocType = "RC" }
-            )
-
-            StatusCard(
-                icon = Icons.Rounded.Badge,
-                title = "Driving License",
-                subtitle = licenseStatus.second,
-                statusText = licenseStatus.first,
-                statusColor = licenseStatus.third,
-                onClick = { editDocType = "LICENSE" }
-            )
-        }
-    }
-
-    // --- DIALOGS ---
-    when (editDocType) {
-        "INS1" -> {
-            InsuranceDetailsDialog(
-                title = "1st Party Insurance",
-                currentCompany = compliance.ins1Company,
-                currentDocNum = compliance.ins1DocNum,
-                currentExpiry = compliance.ins1Expiry,
-                onDismiss = { editDocType = null },
-                onSave = { company, docNum, expiry ->
-                    viewModel.updateInsurance(true, company, docNum, expiry)
-                    editDocType = null
-                }
-            )
-        }
-        "INS3" -> {
-            InsuranceDetailsDialog(
-                title = "3rd Party (Liability)",
-                currentCompany = compliance.ins3Company,
-                currentDocNum = compliance.ins3DocNum,
-                currentExpiry = compliance.ins3Expiry,
-                onDismiss = { editDocType = null },
-                onSave = { company, docNum, expiry ->
-                    viewModel.updateInsurance(false, company, docNum, expiry)
-                    editDocType = null
-                }
-            )
-        }
-        "PUC", "RC", "LICENSE" -> {
-            val title = when (editDocType) {
-                "PUC" -> "Emissions (PUC)"
-                "RC" -> "Registration (RC)"
-                else -> "Driving License"
-            }
-            val curDoc = when (editDocType) {
-                "PUC" -> compliance.pucDocNum
-                "RC" -> compliance.rcDocNum
-                else -> compliance.licenseDocNum
-            }
-            val curExp = when (editDocType) {
-                "PUC" -> compliance.pucExpiry
-                "RC" -> compliance.rcExpiry
-                else -> compliance.licenseExpiry
-            }
-            DocumentDetailsDialog(
-                title = title,
-                currentDocNum = curDoc,
-                currentExpiry = curExp,
-                onDismiss = { editDocType = null },
-                onSave = { docNum, expiry ->
-                    viewModel.updateDocument(editDocType!!, docNum, expiry)
-                    editDocType = null
-                }
-            )
-        }
-    }
-}
-
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-fun DocumentDetailsDialog(
-    title: String,
-    currentDocNum: String,
-    currentExpiry: Long?,
-    onDismiss: () -> Unit,
-    onSave: (String, Long) -> Unit
-) {
-    var docNum by remember { mutableStateOf(currentDocNum) }
-    var expiry by remember { mutableStateOf(currentExpiry ?: System.currentTimeMillis()) }
-    var showDatePicker by remember { mutableStateOf(false) }
-
-    if (showDatePicker) {
-        val state = rememberDatePickerState(initialSelectedDateMillis = expiry)
-        DatePickerDialog(
-            onDismissRequest = { showDatePicker = false },
-            confirmButton = {
-                TextButton(onClick = {
-                    state.selectedDateMillis?.let { expiry = it }
-                    showDatePicker = false
-                }) { Text("OK", color = Amber) }
-            },
-            dismissButton = {
-                TextButton(onClick = { showDatePicker = false }) { Text("Cancel", color = MaterialTheme.colorScheme.onSurfaceVariant) }
-            }
-        ) { DatePicker(state = state) }
-    }
-
-    AlertDialog(
-        containerColor = MaterialTheme.colorScheme.surface,
-        onDismissRequest = onDismiss,
-        title = { Text(title, color = MaterialTheme.colorScheme.onSurface, fontWeight = FontWeight.Bold) },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
-                OutlinedTextField(
-                    value = docNum,
-                    onValueChange = { docNum = it },
-                    label = { Text("Document Number") },
-                    placeholder = { Text("e.g. MH-02-123456") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
-                    colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = Amber, focusedLabelColor = Amber)
-                )
-                Box(modifier = Modifier.fillMaxWidth().clickable { showDatePicker = true }) {
-                    OutlinedTextField(
-                        value = SimpleDateFormat("dd MMM yyyy", Locale.getDefault()).format(Date(expiry)),
-                        onValueChange = {},
-                        readOnly = true,
-                        enabled = false,
-                        label = { Text("Expiry Date") },
-                        trailingIcon = { Icon(Icons.Rounded.CalendarToday, null, tint = MaterialTheme.colorScheme.onSurface) },
-                        modifier = Modifier.fillMaxWidth(),
-                        colors = OutlinedTextFieldDefaults.colors(
-                            disabledTextColor = MaterialTheme.colorScheme.onSurface,
-                            disabledBorderColor = MaterialTheme.colorScheme.outlineVariant,
-                            disabledLabelColor = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    )
-                }
-            }
-        },
-        confirmButton = {
-            Button(
-                onClick = { onSave(docNum, expiry) },
-                colors = ButtonDefaults.buttonColors(containerColor = Amber, contentColor = Color.Black)
-            ) { Text("Save Document", fontWeight = FontWeight.Bold) }
-        },
-        dismissButton = {
-            OutlinedButton(onClick = onDismiss, border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)) {
-                Text("Cancel", color = MaterialTheme.colorScheme.onSurface)
-            }
-        }
-    )
-}
-
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-fun InsuranceDetailsDialog(
-    title: String,
-    currentCompany: String,
-    currentDocNum: String,
-    currentExpiry: Long?,
-    onDismiss: () -> Unit,
-    onSave: (String, String, Long) -> Unit
-) {
-    var company by remember { mutableStateOf(currentCompany) }
-    var docNum by remember { mutableStateOf(currentDocNum) }
-    var expiry by remember { mutableStateOf(currentExpiry ?: System.currentTimeMillis()) }
-
-    var showDatePicker by remember { mutableStateOf(false) }
-
-    if (showDatePicker) {
-        val state = rememberDatePickerState(initialSelectedDateMillis = expiry)
-        DatePickerDialog(
-            onDismissRequest = { showDatePicker = false },
-            confirmButton = {
-                TextButton(onClick = {
-                    state.selectedDateMillis?.let { expiry = it }
-                    showDatePicker = false
-                }) { Text("OK", color = Amber) }
-            },
-            dismissButton = {
-                TextButton(onClick = { showDatePicker = false }) { Text("Cancel", color = MaterialTheme.colorScheme.onSurfaceVariant) }
-            }
-        ) { DatePicker(state = state) }
-    }
-
-    AlertDialog(
-        containerColor = MaterialTheme.colorScheme.surface,
-        onDismissRequest = onDismiss,
-        title = { Text(title, color = MaterialTheme.colorScheme.onSurface, fontWeight = FontWeight.Bold) },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
-                // Company Name
-                OutlinedTextField(
-                    value = company,
-                    onValueChange = { company = it },
-                    label = { Text("Provider / Company Name") },
-                    placeholder = { Text("e.g. HDFC Ergo") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
-                    colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = Amber, focusedLabelColor = Amber)
-                )
-
-                // Policy Number
-                OutlinedTextField(
-                    value = docNum,
-                    onValueChange = { docNum = it },
-                    label = { Text("Policy Number") },
-                    placeholder = { Text("e.g. POL-123456789") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
-                    colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = Amber, focusedLabelColor = Amber)
-                )
-
-                // Expiry Date (Clickable wrapper over read-only field)
-                Box(modifier = Modifier.fillMaxWidth().clickable { showDatePicker = true }) {
-                    OutlinedTextField(
-                        value = SimpleDateFormat("dd MMM yyyy", Locale.getDefault()).format(Date(expiry)),
-                        onValueChange = {},
-                        readOnly = true,
-                        enabled = false, // Stops keyboard, but Box handles click
-                        label = { Text("Expiry Date") },
-                        trailingIcon = { Icon(Icons.Rounded.CalendarToday, null, tint = MaterialTheme.colorScheme.onSurface) },
-                        modifier = Modifier.fillMaxWidth(),
-                        colors = OutlinedTextFieldDefaults.colors(
-                            disabledTextColor = MaterialTheme.colorScheme.onSurface,
-                            disabledBorderColor = MaterialTheme.colorScheme.outlineVariant,
-                            disabledLabelColor = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    )
-                }
-            }
-        },
-        confirmButton = {
-            Button(
-                onClick = { onSave(company, docNum, expiry) },
-                colors = ButtonDefaults.buttonColors(containerColor = Amber, contentColor = Color.Black)
-            ) { Text("Save Policy", fontWeight = FontWeight.Bold) }
-        },
-        dismissButton = {
-            OutlinedButton(onClick = onDismiss, border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)) {
-                Text("Cancel", color = MaterialTheme.colorScheme.onSurface)
-            }
-        }
-    )
-}
-
-@Composable
-private fun StatusCard(icon: ImageVector, title: String, subtitle: String, statusText: String, statusColor: Color, onClick: () -> Unit) {
-    Surface(modifier = Modifier.fillMaxWidth().clickable { onClick() }, shape = RoundedCornerShape(16.dp), color = MaterialTheme.colorScheme.surface, border = BorderStroke(1.dp, if(statusText == "DUE SOON" || statusText == "EXPIRED") statusColor.copy(alpha=0.5f) else MaterialTheme.colorScheme.outlineVariant)) {
-        Row(modifier = Modifier.fillMaxWidth().padding(16.dp), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Box(modifier = Modifier.size(40.dp).clip(RoundedCornerShape(12.dp)).background(statusColor.copy(alpha = 0.1f)), contentAlignment = Alignment.Center) {
-                    Icon(imageVector = icon, contentDescription = title, tint = statusColor, modifier = Modifier.size(20.dp))
-                }
-                Spacer(modifier = Modifier.width(16.dp))
-                Column {
-                    Text(title, style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold), color = MaterialTheme.colorScheme.onSurface)
-                    Text(subtitle, style = MaterialTheme.typography.bodySmall, color = if(statusText == "DUE SOON" || statusText == "EXPIRED") statusColor else MaterialTheme.colorScheme.onSurfaceVariant, lineHeight = 16.sp)
-                }
-            }
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Surface(color = statusColor.copy(alpha = 0.1f), shape = RoundedCornerShape(6.dp)) {
-                    Text(statusText, style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Black), color = statusColor, modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp))
-                }
-                Spacer(modifier = Modifier.width(8.dp))
-                Icon(imageVector = Icons.Rounded.ChevronRight, contentDescription = "Edit", tint = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
         }
     }
 }

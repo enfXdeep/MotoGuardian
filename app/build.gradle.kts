@@ -127,4 +127,7 @@ dependencies {
 
     //WorkManager
     implementation("androidx.work:work-runtime-ktx:2.9.0")
+
+    //AsyncImage
+    implementation("io.coil-kt:coil-compose:2.4.0")
 }
