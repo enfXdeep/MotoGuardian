@@ -2,8 +2,10 @@ package com.example.motoguardian.features.settings
 
 import com.example.motoguardian.core.database.entity.ExpenseEntry
 import com.example.motoguardian.core.database.entity.FuelLog
+import com.example.motoguardian.core.database.entity.GearItem
 import com.example.motoguardian.core.database.entity.MaintenanceTask
 import com.example.motoguardian.core.database.entity.OdometerReading
+import com.example.motoguardian.core.database.entity.ProfileData
 import kotlinx.serialization.Serializable
 
 @Serializable
@@ -30,5 +32,8 @@ data class BackupData(
     val maintenanceTasks: List<MaintenanceTask>,
     val odometerReadings: List<OdometerReading>,
     // App Settings
-    val appSettings: SerializableAppSettings
+    val appSettings: SerializableAppSettings,
+    // Profile & Garage (Nullable for backwards compatibility with older backup files)
+    val profileData: ProfileData? = null,
+    val gearItems: List<GearItem>? = emptyList()
 )

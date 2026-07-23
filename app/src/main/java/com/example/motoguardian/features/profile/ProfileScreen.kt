@@ -3,9 +3,11 @@ package com.example.motoguardian.features.profile
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -34,16 +36,18 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.NavController
 import coil.compose.AsyncImage
+import com.example.motoguardian.core.database.entity.GearItem
 import com.example.motoguardian.core.ride.RidingBehaviorEngine
 import com.example.motoguardian.navigation.Screen
 import java.util.Locale
+import java.util.UUID
 
-// --- Custom Semantic Colors for Gamification/Status ---
+// --- Custom Semantic Colors ---
 private val Emerald = Color(0xFF10B981)
 private val Amber = Color(0xFFF59E0B)
-private val Cyan = Color(0xFF06B6D4)
 private val Rose = Color(0xFFF43F5E)
-private val Purple = Color(0xFF8B5CF6) // Added for Gamification/Trophy
+private val Purple = Color(0xFF8B5CF6)
+private val Cyan = Color(0xFF06B6D4)
 
 @Composable
 fun ProfileScreen(
@@ -52,23 +56,23 @@ fun ProfileScreen(
 ) {
     // --- REAL STATE FROM VIEWMODEL ---
     val odometer by viewModel.currentOdometer.collectAsState()
+    val riderDetails by viewModel.riderDetails.collectAsState()
     val bikeDetails by viewModel.bikeDetails.collectAsState()
     val riderProfile by viewModel.riderProfile.collectAsState()
+    val gearItems by viewModel.gearItems.collectAsState()
 
     val riderImageUri by viewModel.riderImageUri.collectAsState()
     val bikeImageUri by viewModel.bikeImageUri.collectAsState()
 
-    // --- LOCAL UI STATE ---
-    var riderName by remember { mutableStateOf("MotoGuardian Rider") }
-    var riderLocation by remember { mutableStateOf("Local Garage") }
-
-    var isEditingBike by remember { mutableStateOf(false) }
+    // --- LOCAL UI STATE FOR EDITING ---
+    var isEditingRider by remember { mutableStateOf(false) }
+    var isEditingGarage by remember { mutableStateOf(false) }
     var isEditingOdo by remember { mutableStateOf(false) }
+    var showAddGearDialog by remember { mutableStateOf(false) }
 
     var tempOdometer by remember { mutableStateOf("") }
+    var tempRiderDetails by remember { mutableStateOf(riderDetails) }
     var tempBikeDetails by remember { mutableStateOf(bikeDetails) }
-    var tempRiderName by remember { mutableStateOf(riderName) }
-    var tempRiderLocation by remember { mutableStateOf(riderLocation) }
 
     val riderImagePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         uri?.let { viewModel.saveRiderImage(it) }
@@ -78,12 +82,11 @@ fun ProfileScreen(
         uri?.let { viewModel.saveBikeImage(it) }
     }
 
-    LaunchedEffect(isEditingBike) {
-        if (isEditingBike) {
-            tempBikeDetails = bikeDetails
-            tempRiderName = riderName
-            tempRiderLocation = riderLocation
-        }
+    LaunchedEffect(isEditingRider) {
+        if (isEditingRider) tempRiderDetails = riderDetails
+    }
+    LaunchedEffect(isEditingGarage) {
+        if (isEditingGarage) tempBikeDetails = bikeDetails
     }
     LaunchedEffect(isEditingOdo) {
         if (isEditingOdo) tempOdometer = odometer.toString()
@@ -92,11 +95,14 @@ fun ProfileScreen(
     val scrollState = rememberScrollState()
 
     // --- HANDLERS ---
-    val handleSaveBike = {
+    val handleSaveRider = {
+        viewModel.updateRiderDetails(tempRiderDetails)
+        isEditingRider = false
+    }
+
+    val handleSaveGarage = {
         viewModel.updateBikeDetails(tempBikeDetails)
-        riderName = tempRiderName
-        riderLocation = tempRiderLocation
-        isEditingBike = false
+        isEditingGarage = false
     }
 
     val handleSaveOdo = {
@@ -128,36 +134,56 @@ fun ProfileScreen(
         ) {
             Spacer(modifier = Modifier.height(4.dp))
 
-            RiderProfileSection(
-                odometer = odometer,
-                riderProfile = riderProfile,
-                riderName = riderName,
-                riderLocation = riderLocation,
-                riderImageUri = riderImageUri,
-                onEditPhoto = { riderImagePicker.launch(arrayOf("image/*")) }
-            )
+            // ==========================================
+            // RIDER SECTION
+            // ==========================================
+            if (isEditingRider) {
+                EditActionHeader(
+                    title = "Edit Rider Profile",
+                    onCancelClick = { isEditingRider = false },
+                    onSaveClick = handleSaveRider
+                )
 
-            // --- MOCKUP: MEDICAL ID ---
-            MedicalIdMockupCard()
+                EditRiderForm(
+                    tempRiderDetails = tempRiderDetails,
+                    onDetailsChange = { tempRiderDetails = it }
+                )
+            } else {
+                RiderProfileSection(
+                    odometer = odometer,
+                    riderProfile = riderProfile,
+                    riderDetails = riderDetails,
+                    riderImageUri = riderImageUri,
+                    onEditPhoto = { riderImagePicker.launch(arrayOf("image/*")) },
+                    onEditProfile = { isEditingRider = true }
+                )
+            }
 
-            // --- MOCKUP: TROPHY ROOM ---
-            TrophyRoomMockupSection()
+            // ==========================================
+            // TROPHY ROOM
+            // ==========================================
+            if (!isEditingRider && !isEditingGarage) {
+                TrophyRoomSection(riderProfile = riderProfile)
+            }
 
+            // ==========================================
+            // GARAGE SECTION
+            // ==========================================
             GarageSectionHeader(
-                isEditing = isEditingBike,
-                onEditClick = { isEditingBike = true },
-                onCancelClick = { isEditingBike = false },
-                onSaveClick = handleSaveBike
+                isEditing = isEditingGarage,
+                onEditClick = { isEditingGarage = true }
             )
 
-            if (isEditingBike) {
-                EditProfileForm(
-                    tempRiderName = tempRiderName,
-                    onRiderNameChange = { tempRiderName = it },
-                    tempRiderLocation = tempRiderLocation,
-                    onRiderLocationChange = { tempRiderLocation = it },
+            if (isEditingGarage) {
+                EditActionHeader(
+                    title = "Edit Vehicle Details",
+                    onCancelClick = { isEditingGarage = false },
+                    onSaveClick = handleSaveGarage
+                )
+
+                EditGarageForm(
                     tempBikeDetails = tempBikeDetails,
-                    onBikeDetailsChange = { tempBikeDetails = it }
+                    onDetailsChange = { tempBikeDetails = it }
                 )
             } else {
                 HeroBikeCard(
@@ -178,9 +204,9 @@ fun ProfileScreen(
 
                 SpecsGrid(details = bikeDetails)
 
-                // --- MOCKUP: DEEP IDENTIFIERS ---
-                VehicleIdentifiersMockupCard()
+                VehicleIdentifiersCard(details = bikeDetails)
 
+                // Documents Link
                 Card(
                     modifier = Modifier.fillMaxWidth().clickable { navController.navigate(Screen.Documents.route) },
                     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
@@ -194,10 +220,10 @@ fun ProfileScreen(
                     ) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Box(
-                                modifier = Modifier.size(48.dp).background(Cyan.copy(alpha = 0.1f), RoundedCornerShape(12.dp)),
+                                modifier = Modifier.size(48.dp).background(Amber.copy(alpha = 0.1f), RoundedCornerShape(12.dp)),
                                 contentAlignment = Alignment.Center
                             ) {
-                                Icon(Icons.Rounded.FolderSpecial, contentDescription = null, tint = Cyan, modifier = Modifier.size(24.dp))
+                                Icon(Icons.Rounded.FolderSpecial, contentDescription = null, tint = Amber, modifier = Modifier.size(24.dp))
                             }
                             Spacer(modifier = Modifier.width(16.dp))
                             Column {
@@ -209,12 +235,26 @@ fun ProfileScreen(
                     }
                 }
 
-                // --- MOCKUP: GEAR LOCKER ---
-                GearLockerMockupSection()
+                // Gear Locker
+                GearLockerSection(
+                    gearItems = gearItems,
+                    onAddClick = { showAddGearDialog = true },
+                    onDelete = { viewModel.deleteGearItem(it) }
+                )
             }
 
             Spacer(modifier = Modifier.height(80.dp))
         }
+    }
+
+    if (showAddGearDialog) {
+        AddGearDialog(
+            onDismiss = { showAddGearDialog = false },
+            onSave = { gearItem ->
+                viewModel.addGearItem(gearItem)
+                showAddGearDialog = false
+            }
+        )
     }
 }
 
@@ -243,7 +283,6 @@ private fun ProfileHeader(onNavigateBack: () -> Unit, onNavigateSettings: () -> 
         }
 
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            // NEW SHARE ICON
             IconButton(
                 onClick = onShareProfile,
                 colors = IconButtonDefaults.iconButtonColors(
@@ -253,7 +292,7 @@ private fun ProfileHeader(onNavigateBack: () -> Unit, onNavigateSettings: () -> 
                 Icon(
                     imageVector = Icons.Rounded.Share,
                     contentDescription = "Share Profile",
-                    tint = Cyan
+                    tint = Amber
                 )
             }
             IconButton(
@@ -272,168 +311,14 @@ private fun ProfileHeader(onNavigateBack: () -> Unit, onNavigateSettings: () -> 
     }
 }
 
-// ==========================================
-// 🚨 MOCKUP COMPONENTS START HERE 🚨
-// ==========================================
-
-@Composable
-private fun MedicalIdMockupCard() {
-    Surface(
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(16.dp),
-        color = Rose.copy(alpha = 0.05f),
-        border = BorderStroke(1.dp, Rose.copy(alpha = 0.3f))
-    ) {
-        Row(
-            modifier = Modifier.fillMaxWidth().padding(16.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
-        ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Box(
-                    modifier = Modifier.size(40.dp).background(Rose.copy(alpha = 0.15f), RoundedCornerShape(10.dp)),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(Icons.Rounded.MedicalServices, contentDescription = null, tint = Rose, modifier = Modifier.size(20.dp))
-                }
-                Spacer(modifier = Modifier.width(16.dp))
-                Column {
-                    Text("Emergency Medical ID", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, color = Rose)
-                    Text("Blood: O+ • No Allergies", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurface)
-                }
-            }
-            Icon(Icons.Rounded.ChevronRight, contentDescription = "Edit", tint = Rose.copy(alpha = 0.5f))
-        }
-    }
-}
-
-@Composable
-private fun TrophyRoomMockupSection() {
-    Column {
-        Text("TROPHY ROOM", style = MaterialTheme.typography.labelSmall, color = Purple, fontWeight = FontWeight.Bold, modifier = Modifier.padding(start = 4.dp, bottom = 12.dp))
-        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            // Stat Box 1
-            Surface(modifier = Modifier.weight(1f), shape = RoundedCornerShape(16.dp), color = MaterialTheme.colorScheme.surface, border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)) {
-                Column(modifier = Modifier.padding(16.dp)) {
-                    Icon(Icons.Rounded.ElectricBolt, contentDescription = null, tint = Amber, modifier = Modifier.size(20.dp))
-                    Spacer(modifier = Modifier.height(12.dp))
-                    Text("Top Speed", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Text("142 km/h", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Black, color = MaterialTheme.colorScheme.onSurface)
-                }
-            }
-            // Stat Box 2
-            Surface(modifier = Modifier.weight(1f), shape = RoundedCornerShape(16.dp), color = MaterialTheme.colorScheme.surface, border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)) {
-                Column(modifier = Modifier.padding(16.dp)) {
-                    Icon(Icons.Rounded.Map, contentDescription = null, tint = Cyan, modifier = Modifier.size(20.dp))
-                    Spacer(modifier = Modifier.height(12.dp))
-                    Text("Longest Trip", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Text("450 km", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Black, color = MaterialTheme.colorScheme.onSurface)
-                }
-            }
-            // Stat Box 3
-            Surface(modifier = Modifier.weight(1f), shape = RoundedCornerShape(16.dp), color = MaterialTheme.colorScheme.surface, border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)) {
-                Column(modifier = Modifier.padding(16.dp)) {
-                    Icon(Icons.Rounded.Timer, contentDescription = null, tint = Emerald, modifier = Modifier.size(20.dp))
-                    Spacer(modifier = Modifier.height(12.dp))
-                    Text("Saddle Time", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Text("124 hrs", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Black, color = MaterialTheme.colorScheme.onSurface)
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun VehicleIdentifiersMockupCard() {
-    Surface(
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(16.dp),
-        color = MaterialTheme.colorScheme.surface,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
-    ) {
-        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                Column {
-                    Text("CHASSIS / VIN NUMBER", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Text("ME3ER2345J109283", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurface)
-                }
-                IconButton(onClick = { /* Copy to clipboard */ }) {
-                    Icon(Icons.Rounded.ContentCopy, contentDescription = "Copy", tint = Cyan, modifier = Modifier.size(20.dp))
-                }
-            }
-            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                Column {
-                    Text("ENGINE NUMBER", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Text("R45-89302-X", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurface)
-                }
-                IconButton(onClick = { /* Copy to clipboard */ }) {
-                    Icon(Icons.Rounded.ContentCopy, contentDescription = "Copy", tint = Cyan, modifier = Modifier.size(20.dp))
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun GearLockerMockupSection() {
-    Column {
-        Text("GEAR LOCKER", style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold, letterSpacing = 1.sp), color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(start = 4.dp, bottom = 12.dp))
-
-        Row(
-            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-            // Gear 1
-            Surface(modifier = Modifier.width(160.dp), shape = RoundedCornerShape(16.dp), color = MaterialTheme.colorScheme.surface, border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)) {
-                Column(modifier = Modifier.padding(16.dp)) {
-                    Box(modifier = Modifier.size(40.dp).background(MaterialTheme.colorScheme.surfaceVariant, CircleShape), contentAlignment = Alignment.Center) {
-                        Icon(Icons.Rounded.Security, contentDescription = null, tint = MaterialTheme.colorScheme.onSurface)
-                    }
-                    Spacer(modifier = Modifier.height(12.dp))
-                    Text("AGV K3 Helmet", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurface)
-                    Text("Purchased: 2022", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Spacer(modifier = Modifier.height(8.dp))
-                    Text("2 yrs old - Safe", style = MaterialTheme.typography.labelSmall, color = Emerald, fontWeight = FontWeight.Bold)
-                }
-            }
-            // Gear 2
-            Surface(modifier = Modifier.width(160.dp), shape = RoundedCornerShape(16.dp), color = MaterialTheme.colorScheme.surface, border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)) {
-                Column(modifier = Modifier.padding(16.dp)) {
-                    Box(modifier = Modifier.size(40.dp).background(MaterialTheme.colorScheme.surfaceVariant, CircleShape), contentAlignment = Alignment.Center) {
-                        Icon(Icons.Rounded.Checkroom, contentDescription = null, tint = MaterialTheme.colorScheme.onSurface)
-                    }
-                    Spacer(modifier = Modifier.height(12.dp))
-                    Text("Alpinestars Jacket", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurface)
-                    Text("Purchased: 2023", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Spacer(modifier = Modifier.height(8.dp))
-                    Text("1 yr old - Safe", style = MaterialTheme.typography.labelSmall, color = Emerald, fontWeight = FontWeight.Bold)
-                }
-            }
-            // Add Gear Button
-            Surface(modifier = Modifier.width(100.dp).height(140.dp).clickable { /* Add Gear */ }, shape = RoundedCornerShape(16.dp), color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f), border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha=0.5f))) {
-                Column(modifier = Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
-                    Icon(Icons.Rounded.Add, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Spacer(modifier = Modifier.height(8.dp))
-                    Text("Add Gear", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, fontWeight = FontWeight.Bold)
-                }
-            }
-        }
-    }
-}
-
-// ==========================================
-// END MOCKUPS. ORIGINAL CODE RESUMES.
-// ==========================================
-
 @Composable
 private fun RiderProfileSection(
     odometer: Int,
     riderProfile: RidingBehaviorEngine.RidingProfile?,
-    riderName: String,
-    riderLocation: String,
+    riderDetails: RiderDetails,
     riderImageUri: String?,
-    onEditPhoto: () -> Unit
+    onEditPhoto: () -> Unit,
+    onEditProfile: () -> Unit
 ) {
     Surface(
         modifier = Modifier.fillMaxWidth(),
@@ -441,88 +326,146 @@ private fun RiderProfileSection(
         color = MaterialTheme.colorScheme.surface,
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
     ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(20.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Box {
-                Box(
-                    modifier = Modifier
-                        .size(80.dp)
-                        .clip(CircleShape)
-                        .background(brush = Brush.linearGradient(listOf(Amber, Rose)))
-                        .border(4.dp, MaterialTheme.colorScheme.background, CircleShape),
-                    contentAlignment = Alignment.Center
-                ) {
-                    if (riderImageUri != null) {
-                        AsyncImage(
-                            model = riderImageUri,
-                            contentDescription = "Profile Photo",
-                            contentScale = ContentScale.Crop,
-                            modifier = Modifier.fillMaxSize()
-                        )
-                    } else {
-                        Icon(imageVector = Icons.Rounded.Person, contentDescription = "Profile", tint = Color.White, modifier = Modifier.size(40.dp))
+        Column {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(20.dp),
+                verticalAlignment = Alignment.Top
+            ) {
+                Box {
+                    Box(
+                        modifier = Modifier
+                            .size(80.dp)
+                            .clip(CircleShape)
+                            .background(brush = Brush.linearGradient(listOf(Amber, Rose)))
+                            .border(4.dp, MaterialTheme.colorScheme.background, CircleShape),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        if (riderImageUri != null) {
+                            AsyncImage(
+                                model = riderImageUri,
+                                contentDescription = "Profile Photo",
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier.fillMaxSize()
+                            )
+                        } else {
+                            Icon(imageVector = Icons.Rounded.Person, contentDescription = "Profile", tint = Color.White, modifier = Modifier.size(40.dp))
+                        }
+                    }
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.BottomEnd)
+                            .offset(x = (-4).dp, y = (-4).dp)
+                            .size(28.dp)
+                            .clip(CircleShape)
+                            .background(MaterialTheme.colorScheme.surfaceVariant)
+                            .border(2.dp, MaterialTheme.colorScheme.background, CircleShape)
+                            .clickable { onEditPhoto() },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(imageVector = Icons.Rounded.CameraAlt, contentDescription = "Edit Avatar", tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(14.dp))
                     }
                 }
-                Box(
-                    modifier = Modifier
-                        .align(Alignment.BottomEnd)
-                        .offset(x = (-4).dp, y = (-4).dp)
-                        .size(28.dp)
-                        .clip(CircleShape)
-                        .background(MaterialTheme.colorScheme.surfaceVariant)
-                        .border(2.dp, MaterialTheme.colorScheme.background, CircleShape)
-                        .clickable { onEditPhoto() },
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(imageVector = Icons.Rounded.CameraAlt, contentDescription = "Edit Avatar", tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(14.dp))
-                }
-            }
 
-            Spacer(modifier = Modifier.width(20.dp))
+                Spacer(modifier = Modifier.width(20.dp))
 
-            Column {
-                Text(
-                    text = riderName.ifBlank { "MotoGuardian Rider" },
-                    style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Black),
-                    color = MaterialTheme.colorScheme.onSurface,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 2.dp)) {
-                    Icon(Icons.Rounded.LocationOn, contentDescription = "Location", tint = Amber, modifier = Modifier.size(14.dp))
-                    Spacer(modifier = Modifier.width(4.dp))
+                Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = riderLocation.ifBlank { "Local Garage" },
-                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        text = riderDetails.name.ifBlank { "MotoGuardian Rider" },
+                        style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Black),
+                        color = MaterialTheme.colorScheme.onSurface,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
+                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 2.dp)) {
+                        Icon(Icons.Rounded.LocationOn, contentDescription = "Location", tint = Amber, modifier = Modifier.size(14.dp))
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text(
+                            text = riderDetails.location.ifBlank { "Local Garage" },
+                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+
+                    Spacer(modifier = Modifier.height(12.dp))
+
+                    Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                        Column {
+                            Text("TOTAL DIST", style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold, fontSize = 10.sp), color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text(
+                                text = "${String.format(Locale.US, "%.1f", odometer / 1000f)}k km",
+                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                        }
+                        Column {
+                            Text("SAFETY SCORE", style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold, fontSize = 10.sp), color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text(
+                                text = "${riderProfile?.score ?: "--"}/100",
+                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                                color = Emerald
+                            )
+                        }
+                    }
                 }
 
-                Spacer(modifier = Modifier.height(12.dp))
+                // Tiny Edit Button
+                IconButton(
+                    onClick = onEditProfile,
+                    modifier = Modifier.size(24.dp).background(MaterialTheme.colorScheme.surfaceVariant, CircleShape)
+                ) {
+                    Icon(Icons.Rounded.Edit, contentDescription = "Edit Profile", tint = Amber, modifier = Modifier.size(12.dp))
+                }
+            }
 
-                Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-                    Column {
-                        Text("TOTAL DIST", style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold, fontSize = 10.sp), color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        Text(
-                            text = "${String.format(Locale.US, "%.1f", odometer / 1000f)}k km",
-                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
-                            color = MaterialTheme.colorScheme.onSurface
-                        )
-                    }
-                    Column {
-                        Text("SAFETY SCORE", style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold, fontSize = 10.sp), color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        Text(
-                            text = "${riderProfile?.score ?: "--"}/100",
-                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
-                            color = Emerald
-                        )
-                    }
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+
+            // Medical ID Section
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 16.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Box(
+                    modifier = Modifier.size(40.dp).background(Rose.copy(alpha = 0.15f), RoundedCornerShape(10.dp)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(Icons.Rounded.MedicalServices, contentDescription = null, tint = Rose, modifier = Modifier.size(20.dp))
+                }
+                Spacer(modifier = Modifier.width(16.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Emergency Medical ID", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, color = Rose)
+                    val blood = riderDetails.bloodType.ifBlank { "Not Set" }
+                    val allergies = riderDetails.allergies.ifBlank { "Not Set" }
+                    Text("Blood: $blood • Allergies: $allergies", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurface)
+                }
+            }
+
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+
+            // Health/Life Insurance Section
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 16.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Box(
+                    modifier = Modifier.size(40.dp).background(Emerald.copy(alpha = 0.15f), RoundedCornerShape(10.dp)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(Icons.Rounded.HealthAndSafety, contentDescription = null, tint = Emerald, modifier = Modifier.size(20.dp))
+                }
+                Spacer(modifier = Modifier.width(16.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Rider Insurance", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, color = Emerald)
+                    val provider = riderDetails.healthInsProvider
+                    val policy = riderDetails.healthInsPolicy
+                    Text(
+                        text = if (provider.isNotBlank()) "$provider • $policy" else "Not set",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
                 }
             }
         }
@@ -530,60 +473,41 @@ private fun RiderProfileSection(
 }
 
 @Composable
-private fun GarageSectionHeader(
-    isEditing: Boolean,
-    onEditClick: () -> Unit,
+private fun EditActionHeader(
+    title: String,
     onCancelClick: () -> Unit,
     onSaveClick: () -> Unit
 ) {
     Row(
-        modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+        modifier = Modifier.fillMaxWidth().padding(top = 8.dp, bottom = 8.dp),
         horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.Bottom
+        verticalAlignment = Alignment.CenterVertically
     ) {
-        Column {
-            Text("My Garage", style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Black), color = MaterialTheme.colorScheme.onBackground)
-            Text(if (isEditing) "Editing vehicle details" else "Manage your vehicle details", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        }
+        Text(title, style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Black), color = MaterialTheme.colorScheme.onBackground)
 
-        if (!isEditing) {
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
             Surface(
-                color = Amber.copy(alpha = 0.1f),
+                color = MaterialTheme.colorScheme.surfaceVariant,
                 shape = RoundedCornerShape(8.dp),
-                border = BorderStroke(1.dp, Amber.copy(alpha = 0.2f)),
-                modifier = Modifier.clickable { onEditClick() }
+                modifier = Modifier
+                    .size(36.dp)
+                    .clickable { onCancelClick() }
             ) {
-                Row(modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Icon(imageVector = Icons.Rounded.Edit, contentDescription = null, tint = Amber, modifier = Modifier.size(14.dp))
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text("Edit Details", style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold), color = Amber)
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(Icons.Rounded.Close, contentDescription = "Cancel", tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(18.dp))
                 }
             }
-        } else {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                Surface(
-                    color = MaterialTheme.colorScheme.surfaceVariant,
-                    shape = RoundedCornerShape(8.dp),
-                    modifier = Modifier
-                        .size(36.dp)
-                        .clickable { onCancelClick() }
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Icon(Icons.Rounded.Close, contentDescription = "Cancel", tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(18.dp))
-                    }
-                }
-                Surface(
-                    color = Amber,
-                    shape = RoundedCornerShape(8.dp),
-                    modifier = Modifier
-                        .height(36.dp)
-                        .clickable { onSaveClick() }
-                ) {
-                    Row(modifier = Modifier.padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Icon(imageVector = Icons.Rounded.Save, contentDescription = null, tint = Color.Black, modifier = Modifier.size(16.dp))
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text("Save", style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold), color = Color.Black)
-                    }
+            Surface(
+                color = Amber,
+                shape = RoundedCornerShape(8.dp),
+                modifier = Modifier
+                    .height(36.dp)
+                    .clickable { onSaveClick() }
+            ) {
+                Row(modifier = Modifier.padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Icon(imageVector = Icons.Rounded.Save, contentDescription = null, tint = Color.Black, modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Save", style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold), color = Color.Black)
                 }
             }
         }
@@ -591,13 +515,9 @@ private fun GarageSectionHeader(
 }
 
 @Composable
-private fun EditProfileForm(
-    tempRiderName: String,
-    onRiderNameChange: (String) -> Unit,
-    tempRiderLocation: String,
-    onRiderLocationChange: (String) -> Unit,
-    tempBikeDetails: BikeDetails,
-    onBikeDetailsChange: (BikeDetails) -> Unit
+private fun EditRiderForm(
+    tempRiderDetails: RiderDetails,
+    onDetailsChange: (RiderDetails) -> Unit
 ) {
     Column(
         modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
@@ -605,21 +525,50 @@ private fun EditProfileForm(
     ) {
         Text("RIDER INFO", style = MaterialTheme.typography.labelSmall, color = Amber, fontWeight = FontWeight.Bold, modifier = Modifier.padding(start = 4.dp))
 
-        StyledTextField(label = "Rider Name", value = tempRiderName, onValueChange = onRiderNameChange, placeholder = "e.g. Alex Rider")
-        StyledTextField(label = "Location", value = tempRiderLocation, onValueChange = onRiderLocationChange, placeholder = "e.g. Mumbai, India")
+        StyledTextField(label = "Rider Name", value = tempRiderDetails.name, onValueChange = { onDetailsChange(tempRiderDetails.copy(name = it)) }, placeholder = "e.g. Alex Rider")
+        StyledTextField(label = "Location", value = tempRiderDetails.location, onValueChange = { onDetailsChange(tempRiderDetails.copy(location = it)) }, placeholder = "e.g. Mumbai, India")
 
         Spacer(modifier = Modifier.height(8.dp))
-        Text("VEHICLE INFO", style = MaterialTheme.typography.labelSmall, color = Amber, fontWeight = FontWeight.Bold, modifier = Modifier.padding(start = 4.dp))
-
-        StyledTextField(label = "Registration Plate", value = tempBikeDetails.plate, onValueChange = { onBikeDetailsChange(tempBikeDetails.copy(plate = it)) }, placeholder = "e.g. MH-02-AB-1234")
-        StyledTextField(label = "Make & Model", value = tempBikeDetails.makeModel, onValueChange = { onBikeDetailsChange(tempBikeDetails.copy(makeModel = it)) }, placeholder = "e.g. Yamaha MT-07")
-        StyledTextField(label = "Bike Nickname", value = tempBikeDetails.nickname, onValueChange = { onBikeDetailsChange(tempBikeDetails.copy(nickname = it)) }, placeholder = "e.g. The Dark Knight")
+        Text("MEDICAL & INSURANCE INFO", style = MaterialTheme.typography.labelSmall, color = Amber, fontWeight = FontWeight.Bold, modifier = Modifier.padding(start = 4.dp))
 
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            StyledTextField(label = "Year", value = tempBikeDetails.year, onValueChange = { onBikeDetailsChange(tempBikeDetails.copy(year = it)) }, placeholder = "2022", modifier = Modifier.weight(1f), keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number))
-            StyledTextField(label = "Engine (CC)", value = tempBikeDetails.engine, onValueChange = { onBikeDetailsChange(tempBikeDetails.copy(engine = it)) }, placeholder = "689", modifier = Modifier.weight(1f), keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number))
-            StyledTextField(label = "Tank (L)", value = tempBikeDetails.tankCapacity, onValueChange = { onBikeDetailsChange(tempBikeDetails.copy(tankCapacity = it)) }, placeholder = "14.0", modifier = Modifier.weight(1f), keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal))
+            StyledTextField(label = "Blood Type", value = tempRiderDetails.bloodType, onValueChange = { onDetailsChange(tempRiderDetails.copy(bloodType = it)) }, placeholder = "e.g. O+", modifier = Modifier.weight(1f))
+            StyledTextField(label = "Allergies", value = tempRiderDetails.allergies, onValueChange = { onDetailsChange(tempRiderDetails.copy(allergies = it)) }, placeholder = "e.g. None", modifier = Modifier.weight(1f))
         }
+
+        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            StyledTextField(label = "Health/Life Ins Provider", value = tempRiderDetails.healthInsProvider, onValueChange = { onDetailsChange(tempRiderDetails.copy(healthInsProvider = it)) }, placeholder = "e.g. LIC", modifier = Modifier.weight(1f))
+            StyledTextField(label = "Policy Number", value = tempRiderDetails.healthInsPolicy, onValueChange = { onDetailsChange(tempRiderDetails.copy(healthInsPolicy = it)) }, placeholder = "e.g. POL-123", modifier = Modifier.weight(1f))
+        }
+    }
+}
+
+@Composable
+private fun EditGarageForm(
+    tempBikeDetails: BikeDetails,
+    onDetailsChange: (BikeDetails) -> Unit
+) {
+    Column(
+        modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(16.dp)
+    ) {
+        Text("BASIC DETAILS", style = MaterialTheme.typography.labelSmall, color = Amber, fontWeight = FontWeight.Bold, modifier = Modifier.padding(start = 4.dp))
+
+        StyledTextField(label = "Registration Plate", value = tempBikeDetails.plate, onValueChange = { onDetailsChange(tempBikeDetails.copy(plate = it)) }, placeholder = "e.g. MH-02-AB-1234")
+        StyledTextField(label = "Make & Model", value = tempBikeDetails.makeModel, onValueChange = { onDetailsChange(tempBikeDetails.copy(makeModel = it)) }, placeholder = "e.g. Yamaha MT-07")
+        StyledTextField(label = "Bike Nickname", value = tempBikeDetails.nickname, onValueChange = { onDetailsChange(tempBikeDetails.copy(nickname = it)) }, placeholder = "e.g. The Dark Knight")
+
+        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            StyledTextField(label = "Year", value = tempBikeDetails.year, onValueChange = { onDetailsChange(tempBikeDetails.copy(year = it)) }, placeholder = "2022", modifier = Modifier.weight(1f), keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number))
+            StyledTextField(label = "Engine (CC)", value = tempBikeDetails.engine, onValueChange = { onDetailsChange(tempBikeDetails.copy(engine = it)) }, placeholder = "689", modifier = Modifier.weight(1f), keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number))
+            StyledTextField(label = "Tank (L)", value = tempBikeDetails.tankCapacity, onValueChange = { onDetailsChange(tempBikeDetails.copy(tankCapacity = it)) }, placeholder = "14.0", modifier = Modifier.weight(1f), keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal))
+        }
+
+        Spacer(modifier = Modifier.height(8.dp))
+        Text("VEHICLE IDENTIFIERS", style = MaterialTheme.typography.labelSmall, color = Amber, fontWeight = FontWeight.Bold, modifier = Modifier.padding(start = 4.dp))
+
+        StyledTextField(label = "Chassis / VIN Number", value = tempBikeDetails.vin, onValueChange = { onDetailsChange(tempBikeDetails.copy(vin = it)) }, placeholder = "e.g. ME3ER23...")
+        StyledTextField(label = "Engine Number", value = tempBikeDetails.engineNumber, onValueChange = { onDetailsChange(tempBikeDetails.copy(engineNumber = it)) }, placeholder = "e.g. R45-893...")
     }
 }
 
@@ -656,6 +605,38 @@ fun StyledTextField(
             ),
             singleLine = true
         )
+    }
+}
+
+@Composable
+private fun GarageSectionHeader(
+    isEditing: Boolean,
+    onEditClick: () -> Unit
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.Bottom
+    ) {
+        Column {
+            Text("My Garage", style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Black), color = MaterialTheme.colorScheme.onBackground)
+            Text(if (isEditing) "Editing vehicle details" else "Manage your vehicle details", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+
+        if (!isEditing) {
+            Surface(
+                color = Amber.copy(alpha = 0.1f),
+                shape = RoundedCornerShape(8.dp),
+                border = BorderStroke(1.dp, Amber.copy(alpha = 0.2f)),
+                modifier = Modifier.clickable { onEditClick() }
+            ) {
+                Row(modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Icon(imageVector = Icons.Rounded.Edit, contentDescription = null, tint = Amber, modifier = Modifier.size(14.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Edit Details", style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold), color = Amber)
+                }
+            }
+        }
     }
 }
 
@@ -736,7 +717,7 @@ private fun OdometerSection(
                 // --- VIEW MODE ---
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Box(modifier = Modifier.size(48.dp).clip(RoundedCornerShape(16.dp)).background(MaterialTheme.colorScheme.surfaceVariant), contentAlignment = Alignment.Center) {
-                        Icon(imageVector = Icons.Rounded.Speed, contentDescription = "Odometer", tint = Cyan)
+                        Icon(imageVector = Icons.Rounded.Speed, contentDescription = "Odometer", tint = Amber)
                     }
                     Spacer(modifier = Modifier.width(16.dp))
                     Column {
@@ -760,22 +741,22 @@ private fun OdometerSection(
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                     Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
                         Box(modifier = Modifier.size(56.dp).clip(RoundedCornerShape(16.dp)).background(Color(0xFF1E293B)).border(1.dp, Color(0xFF334155), RoundedCornerShape(16.dp)), contentAlignment = Alignment.Center) {
-                            Icon(imageVector = Icons.Rounded.Timeline, contentDescription = "Edit Odo", tint = Cyan, modifier = Modifier.size(28.dp))
+                            Icon(imageVector = Icons.Rounded.Timeline, contentDescription = "Edit Odo", tint = Amber, modifier = Modifier.size(28.dp))
                         }
                         Spacer(modifier = Modifier.width(16.dp))
 
                         Column(modifier = Modifier.padding(end = 16.dp)) {
-                            Text("NEW READING", style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold, color = Cyan))
+                            Text("NEW READING", style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold, color = Amber))
                             Spacer(modifier = Modifier.height(4.dp))
                             BasicTextField(
                                 value = tempOdometer,
                                 onValueChange = onTempOdometerChange,
                                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                                textStyle = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold, color = Color.White),
+                                textStyle = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurface),
                                 singleLine = true,
                                 decorationBox = { innerTextField ->
                                     Box(
-                                        modifier = Modifier.fillMaxWidth().height(48.dp).border(1.dp, Color(0xFF4A4A4A), RoundedCornerShape(8.dp)).padding(horizontal = 12.dp),
+                                        modifier = Modifier.fillMaxWidth().height(48.dp).border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(8.dp)).padding(horizontal = 12.dp),
                                         contentAlignment = Alignment.CenterStart
                                     ) { innerTextField() }
                                 }
@@ -787,7 +768,7 @@ private fun OdometerSection(
                         Button(
                             onClick = onSaveClick,
                             shape = RoundedCornerShape(12.dp),
-                            colors = ButtonDefaults.buttonColors(containerColor = Cyan, contentColor = Color.Black),
+                            colors = ButtonDefaults.buttonColors(containerColor = Amber, contentColor = Color.Black),
                             contentPadding = PaddingValues(0.dp),
                             modifier = Modifier.fillMaxWidth().height(36.dp)
                         ) {
@@ -796,7 +777,7 @@ private fun OdometerSection(
                         Button(
                             onClick = onCancelClick,
                             shape = RoundedCornerShape(12.dp),
-                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF4A4A4A), contentColor = Color.White),
+                            colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.surfaceVariant, contentColor = MaterialTheme.colorScheme.onSurface),
                             contentPadding = PaddingValues(0.dp),
                             modifier = Modifier.fillMaxWidth().height(36.dp)
                         ) {
@@ -827,4 +808,229 @@ private fun SpecItem(modifier: Modifier = Modifier, label: String, value: String
             Text(value.ifBlank { "--" }, style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold), color = MaterialTheme.colorScheme.onSurface)
         }
     }
+}
+
+@Composable
+private fun TrophyRoomSection(riderProfile: RidingBehaviorEngine.RidingProfile?) {
+    val topSpeed = riderProfile?.topSpeedKmh ?: 0
+    val longestTrip = riderProfile?.longestTripKm ?: 0f
+    val saddleTimeHours = riderProfile?.saddleTimeHours ?: 0
+    val saddleTimeMins = riderProfile?.saddleTimeMinutes ?: 0
+
+    val longestTripStr = if (longestTrip > 0f) String.format(Locale.US, "%.1f", longestTrip) else "0"
+    val saddleTimeStr = if (saddleTimeHours > 0) "${saddleTimeHours}h ${saddleTimeMins}m" else "${saddleTimeMins}m"
+
+    Column {
+        Text("TROPHY ROOM", style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold, letterSpacing = 1.sp), color = Purple, modifier = Modifier.padding(start = 4.dp, bottom = 12.dp))
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            // Stat Box 1
+            Surface(modifier = Modifier.weight(1f), shape = RoundedCornerShape(16.dp), color = MaterialTheme.colorScheme.surface, border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)) {
+                Column(modifier = Modifier.padding(16.dp)) {
+                    Icon(Icons.Rounded.ElectricBolt, contentDescription = null, tint = Amber, modifier = Modifier.size(20.dp))
+                    Spacer(modifier = Modifier.height(12.dp))
+                    Text("Top Speed", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text("$topSpeed km/h", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Black, color = MaterialTheme.colorScheme.onSurface)
+                }
+            }
+            // Stat Box 2
+            Surface(modifier = Modifier.weight(1f), shape = RoundedCornerShape(16.dp), color = MaterialTheme.colorScheme.surface, border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)) {
+                Column(modifier = Modifier.padding(16.dp)) {
+                    Icon(Icons.Rounded.Map, contentDescription = null, tint = Amber, modifier = Modifier.size(20.dp))
+                    Spacer(modifier = Modifier.height(12.dp))
+                    Text("Longest Trip", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text("$longestTripStr km", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Black, color = MaterialTheme.colorScheme.onSurface)
+                }
+            }
+            // Stat Box 3
+            Surface(modifier = Modifier.weight(1f), shape = RoundedCornerShape(16.dp), color = MaterialTheme.colorScheme.surface, border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)) {
+                Column(modifier = Modifier.padding(16.dp)) {
+                    Icon(Icons.Rounded.Timer, contentDescription = null, tint = Emerald, modifier = Modifier.size(20.dp))
+                    Spacer(modifier = Modifier.height(12.dp))
+                    Text("Saddle Time", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text(saddleTimeStr, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Black, color = MaterialTheme.colorScheme.onSurface)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun VehicleIdentifiersCard(details: BikeDetails) {
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(16.dp),
+        color = MaterialTheme.colorScheme.surface,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+    ) {
+        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                Column {
+                    Text("CHASSIS / VIN NUMBER", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text(details.vin.ifBlank { "Not Set" }, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurface)
+                }
+                IconButton(onClick = { /* Copy to clipboard */ }) {
+                    Icon(Icons.Rounded.ContentCopy, contentDescription = "Copy", tint = Amber, modifier = Modifier.size(20.dp))
+                }
+            }
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                Column {
+                    Text("ENGINE NUMBER", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text(details.engineNumber.ifBlank { "Not Set" }, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurface)
+                }
+                IconButton(onClick = { /* Copy to clipboard */ }) {
+                    Icon(Icons.Rounded.ContentCopy, contentDescription = "Copy", tint = Amber, modifier = Modifier.size(20.dp))
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun GearLockerSection(
+    gearItems: List<GearItem>,
+    onAddClick: () -> Unit,
+    onDelete: (String) -> Unit
+) {
+    Column {
+        Text("GEAR LOCKER", style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold, letterSpacing = 1.sp), color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(start = 4.dp, bottom = 12.dp))
+
+        Row(
+            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            gearItems.forEach { item ->
+                GearItemCard(item = item, onLongClick = { onDelete(item.id) })
+            }
+
+            // Add Gear Button
+            Surface(modifier = Modifier.width(100.dp).height(140.dp).clickable { onAddClick() }, shape = RoundedCornerShape(16.dp), color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f), border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha=0.5f))) {
+                Column(modifier = Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
+                    Icon(Icons.Rounded.Add, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Text("Add Gear", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, fontWeight = FontWeight.Bold)
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+fun GearItemCard(item: GearItem, onLongClick: () -> Unit) {
+    val icon = when (item.type.lowercase(Locale.getDefault())) {
+        "helmet" -> Icons.Rounded.Security
+        "jacket" -> Icons.Rounded.Checkroom
+        "gloves", "boots" -> Icons.Rounded.PanTool
+        else -> Icons.Rounded.Inventory
+    }
+
+    val currentYear = java.util.Calendar.getInstance().get(java.util.Calendar.YEAR)
+    val age = currentYear - (item.purchaseYear.toIntOrNull() ?: currentYear)
+    val statusText = if (age <= 3) "$age yrs old - Safe" else if (age <= 5) "$age yrs old - Monitor" else "$age yrs old - Replace"
+    val statusColor = if (age <= 3) Emerald else if (age <= 5) Amber else Rose
+
+    Surface(
+        modifier = Modifier
+            .width(160.dp)
+            .combinedClickable(
+                onClick = {},
+                onLongClick = onLongClick
+            ),
+        shape = RoundedCornerShape(16.dp),
+        color = MaterialTheme.colorScheme.surface,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+    ) {
+        Column(modifier = Modifier.padding(16.dp)) {
+            Box(modifier = Modifier.size(40.dp).background(MaterialTheme.colorScheme.surfaceVariant, CircleShape), contentAlignment = Alignment.Center) {
+                Icon(icon, contentDescription = null, tint = MaterialTheme.colorScheme.onSurface)
+            }
+            Spacer(modifier = Modifier.height(12.dp))
+            Text(item.name, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurface, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text("Purchased: ${item.purchaseYear}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Spacer(modifier = Modifier.height(8.dp))
+            Text(statusText, style = MaterialTheme.typography.labelSmall, color = statusColor, fontWeight = FontWeight.Bold)
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun AddGearDialog(onDismiss: () -> Unit, onSave: (GearItem) -> Unit) {
+    var name by remember { mutableStateOf("") }
+    var type by remember { mutableStateOf("Helmet") }
+    var purchaseYear by remember { mutableStateOf(java.util.Calendar.getInstance().get(java.util.Calendar.YEAR).toString()) }
+    var expanded by remember { mutableStateOf(false) }
+
+    val types = listOf("Helmet", "Jacket", "Gloves", "Boots", "Pants", "Other")
+
+    AlertDialog(
+        containerColor = MaterialTheme.colorScheme.surface,
+        onDismissRequest = onDismiss,
+        title = { Text("Add Gear to Locker", color = MaterialTheme.colorScheme.onSurface, fontWeight = FontWeight.Bold) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
+                OutlinedTextField(
+                    value = name,
+                    onValueChange = { name = it },
+                    label = { Text("Gear Name") },
+                    placeholder = { Text("e.g. AGV K3") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                    colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = Amber, focusedLabelColor = Amber)
+                )
+
+                ExposedDropdownMenuBox(
+                    expanded = expanded,
+                    onExpandedChange = { expanded = !expanded }
+                ) {
+                    OutlinedTextField(
+                        value = type,
+                        onValueChange = {},
+                        readOnly = true,
+                        label = { Text("Type") },
+                        trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = expanded) },
+                        modifier = Modifier.menuAnchor(androidx.compose.material3.MenuAnchorType.PrimaryNotEditable, true).fillMaxWidth(),
+                        colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = Amber, focusedLabelColor = Amber)
+                    )
+                    ExposedDropdownMenu(
+                        expanded = expanded,
+                        onDismissRequest = { expanded = false },
+                        modifier = Modifier.background(MaterialTheme.colorScheme.surface)
+                    ) {
+                        types.forEach { t ->
+                            DropdownMenuItem(
+                                text = { Text(t, color = MaterialTheme.colorScheme.onSurface) },
+                                onClick = { type = t; expanded = false }
+                            )
+                        }
+                    }
+                }
+
+                OutlinedTextField(
+                    value = purchaseYear,
+                    onValueChange = { purchaseYear = it.filter { char -> char.isDigit() } },
+                    label = { Text("Purchase Year") },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                    colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = Amber, focusedLabelColor = Amber)
+                )
+                Text("Long-press a gear item in the locker to delete it.", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = { onSave(GearItem(id = UUID.randomUUID().toString(), name = name, type = type, purchaseYear = purchaseYear)) },
+                enabled = name.isNotBlank() && purchaseYear.isNotBlank(),
+                colors = ButtonDefaults.buttonColors(containerColor = Amber, contentColor = Color.Black)
+            ) { Text("Add Gear", fontWeight = FontWeight.Bold) }
+        },
+        dismissButton = {
+            OutlinedButton(onClick = onDismiss, border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)) {
+                Text("Cancel", color = MaterialTheme.colorScheme.onSurface)
+            }
+        }
+    )
 }

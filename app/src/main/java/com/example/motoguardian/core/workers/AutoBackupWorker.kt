@@ -43,6 +43,7 @@ class AutoBackupWorker(appContext: Context, workerParams: WorkerParameters) :
                 fuelLogDao = db.fuelLogDao(),
                 expenseEntryDao = db.expenseEntryDao(),
                 maintenanceDao = db.maintenanceDao(),
+                profileDao = db.profileDao(), // <-- FIXED: Added missing ProfileDao injection
                 settingsRepository = settingsRepository
             )
 

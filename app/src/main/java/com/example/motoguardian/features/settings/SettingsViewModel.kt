@@ -61,6 +61,7 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
             fuelLogDao = db.fuelLogDao(),
             expenseEntryDao = db.expenseEntryDao(),
             maintenanceDao = db.maintenanceDao(),
+            profileDao = db.profileDao(), // <-- Added Profile DAO
             settingsRepository = emergencyContactRepository
         )
 

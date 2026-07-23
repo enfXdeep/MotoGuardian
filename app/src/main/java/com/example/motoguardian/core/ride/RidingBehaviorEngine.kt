@@ -11,13 +11,30 @@ object RidingBehaviorEngine {
 
     data class RidingProfile(
         val score: Int,
-        val scoreTrend: Int, // Positive means improving, negative means declining
+        val scoreTrend: Int,        // Positive = improving, negative = declining, 0 = stable
         val label: String,
         val bestTimeLabel: String,
         val bestTimeReason: String,
         val topRouteLabel: String,
-        val topRouteDetail: String
+        val topRouteDetail: String,
+        val topSpeedKmh: Int,
+        val longestTripKm: Float,   // Float so we don't lose precision e.g. 12.4 km
+        val saddleTimeHours: Int,
+        val saddleTimeMinutes: Int  // Remainder minutes for display e.g. "14h 32m"
     )
+
+    // ── Score thresholds ──────────────────────────────────────────────────────
+    // Only things the rider controls are penalised.
+    // Traffic and idle are environment factors — not penalised.
+    private const val HARSH_ACCEL_PENALTY   = 6f   // per event
+    private const val VARIANCE_THRESHOLD    = 80f  // below this = smooth
+    private const val VARIANCE_PENALTY      = 0.12f // per unit above threshold
+    private const val SCORE_MIN             = 20f
+    private const val SCORE_MAX             = 100f
+
+    // ── Trend window ──────────────────────────────────────────────────────────
+    // Compare last 3 sessions vs previous 3 so trend shows up early
+    private const val TREND_WINDOW         = 3
 
     fun analyzeRider(sessions: List<RideSession>): RidingProfile {
         if (sessions.isEmpty()) {
@@ -27,64 +44,101 @@ object RidingBehaviorEngine {
                 label = "No Data Yet",
                 bestTimeLabel = "Keep riding!",
                 bestTimeReason = "We need more data to find your best times.",
-                topRouteLabel = "No Routes",
-                topRouteDetail = "Ride more to detect favorite routes."
+                topRouteLabel = "No Routes Yet",
+                topRouteDetail = "Ride the same route multiple times to unlock commute analytics.",
+                topSpeedKmh = 0,
+                longestTripKm = 0f,
+                saddleTimeHours = 0,
+                saddleTimeMinutes = 0
             )
         }
 
-        // 1. RIDING STYLE SCORE & TREND
+        // ── 1. Riding Style Score ─────────────────────────────────────────────
+        // Only penalise rider-controlled behaviour:
+        //   → harsh acceleration (detected by accelerometer)
+        //   → high speed variance (erratic throttle, lane weaving)
+        // Traffic and idle are NOT penalised — they are environment, not rider behaviour.
         val recentSessions = sessions.sortedByDescending { it.startTime }.take(20)
-        val scores = recentSessions.map { session ->
-            var score = 100f
-            // Deduct for chaotic acceleration/braking (variance)
-            if (session.speedVariance > 60f) score -= (session.speedVariance - 60f) * 0.15f
-            // Deduct for excessive stop-and-go (idle)
-            if (session.idleRatio > 0.1f) score -= (session.idleRatio * 100) * 0.4f
-            // Deduct for heavy traffic crawling
-            if (session.trafficRatio > 0.15f) score -= (session.trafficRatio * 100) * 0.3f
-            // Deduct heavily for aggressive throttle twists (5 pts per event)
-            if (session.harshAccelerationCount > 0) score -= (session.harshAccelerationCount * 5f)
 
-            score.coerceIn(40f, 100f).toInt()
+        val scores = recentSessions.map { session ->
+            var score = SCORE_MAX
+
+            // Erratic speed changes — rider controlled
+            if (session.speedVariance > VARIANCE_THRESHOLD) {
+                score -= (session.speedVariance - VARIANCE_THRESHOLD) * VARIANCE_PENALTY
+            }
+
+            // Harsh acceleration events — rider controlled
+            if (session.harshAccelerationCount > 0) {
+                score -= session.harshAccelerationCount * HARSH_ACCEL_PENALTY
+            }
+
+            score.coerceIn(SCORE_MIN, SCORE_MAX).toInt()
         }
 
-        val finalScore = if (scores.isNotEmpty()) scores.take(5).average().toInt() else 0
-        val previousScore = if (scores.size > 5) scores.drop(5).take(5).average().toInt() else finalScore
+        // Current score = average of last 3 sessions (or fewer if not enough data)
+        val currentWindow  = scores.take(TREND_WINDOW)
+        val previousWindow = scores.drop(TREND_WINDOW).take(TREND_WINDOW)
+
+        val finalScore    = currentWindow.average().toInt()
+        val previousScore = if (previousWindow.isNotEmpty()) {
+            previousWindow.average().toInt()
+        } else {
+            finalScore // No trend data yet
+        }
         val scoreTrend = finalScore - previousScore
 
+        // Labels now correctly align with score range SCORE_MIN(20) to SCORE_MAX(100)
         val label = when {
-            finalScore >= 90 -> "Silky Smooth Rider"
-            finalScore >= 75 -> "Balanced & Steady"
-            finalScore >= 60 -> "Aggressive / Fast"
-            else -> "Heavy Traffic Crawler"
+            finalScore >= 90 -> "Silky Smooth Rider 🏆"
+            finalScore >= 75 -> "Balanced & Steady 👍"
+            finalScore >= 60 -> "Spirited Rider ⚡"
+            finalScore >= 40 -> "Aggressive Style 🔥"
+            else             -> "Very Aggressive 🚨"
         }
 
-        // 2. BEST TIME TO RIDE
+        // ── 2. Best Time to Ride ──────────────────────────────────────────────
+        // Find the time slot where traffic ratio is lowest relative to riding activity.
+        // Uses normalised scoring so traffic (0-1) and speed (0-120+) don't clash.
         val cal = Calendar.getInstance()
         val timeSlots = sessions.groupBy {
             cal.timeInMillis = it.startTime
             when (cal.get(Calendar.HOUR_OF_DAY)) {
-                in 5..9 -> "Morning (5am - 9am)"
-                in 10..15 -> "Mid-day (10am - 3pm)"
-                in 16..19 -> "Evening (4pm - 7pm)"
-                else -> "Night (8pm - 4am)"
+                in 5..9   -> "Morning (5am–9am)"
+                in 10..15 -> "Mid-day (10am–3pm)"
+                in 16..19 -> "Evening (4pm–7pm)"
+                else      -> "Night (8pm–4am)"
             }
         }
 
-        // Find the slot with lowest traffic ratio and highest average speed
-        val bestSlot = timeSlots.mapValues { entry ->
-            val avgTraffic = entry.value.map { it.trafficRatio }.average()
-            val avgSpeed = entry.value.map { it.avgSpeedKmh }.average()
-            (avgTraffic * 100) - avgSpeed // Lower score is better
-        }.minByOrNull { it.value }
+        // Score each slot: lower traffic + higher avg speed = better
+        // Normalise both to 0-1 range before combining
+        val slotStats = timeSlots.mapValues { entry ->
+            val avgTraffic = entry.value.map { it.trafficRatio }.average()   // already 0-1
+            val avgSpeed   = entry.value.map { it.avgSpeedKmh.toDouble() }.average()
+            // Normalise speed: assume 80 km/h is excellent open road
+            val normSpeed  = (avgSpeed / 80.0).coerceIn(0.0, 1.0)
+            // Combined: lower traffic + higher speed = lower score = better slot
+            avgTraffic - normSpeed
+        }
 
-        val bestTimeLabel = bestSlot?.key ?: "Unknown"
-        val bestTimeReason = "Based on your history, this time yields the least traffic and best flow."
+        val bestSlot = slotStats.minByOrNull { it.value }
+        val worstSlot = slotStats.maxByOrNull { it.value }
 
-        // 3. FAVORITE ROUTES (GPS Grid Grouping)
-        val gson = Gson()
-        val type = object : TypeToken<List<SpeedSample>>() {}.type
+        val bestTimeLabel  = bestSlot?.key ?: "Not enough data"
+        val bestTimeReason = if (bestSlot != null && worstSlot != null && bestSlot.key != worstSlot.key) {
+            val bestTraffic = timeSlots[bestSlot.key]?.map { it.trafficRatio }?.average() ?: 0.0
+            val trafficPct  = (bestTraffic * 100).toInt()
+            "Traffic is typically ${trafficPct}% lower in this window based on your riding history."
+        } else {
+            "Based on your history, this time yields the clearest roads."
+        }
 
+        // ── 3. Favourite Routes ───────────────────────────────────────────────
+        // Canonical route key: always sort the two grid endpoints alphabetically
+        // so A→B and B→A always produce the same key regardless of direction.
+        val gson  = Gson()
+        val type  = object : TypeToken<List<SpeedSample>>() {}.type
         val routes = mutableMapOf<String, MutableList<RideSession>>()
 
         for (session in sessions) {
@@ -92,40 +146,82 @@ object RidingBehaviorEngine {
                 val samples: List<SpeedSample> = gson.fromJson(session.samplesJson, type)
                 if (samples.size >= 2) {
                     val start = samples.first()
-                    val end = samples.last()
+                    val end   = samples.last()
 
-                    // Round coordinates to 2 decimal places (creates a ~1.1km geographical bucket)
-                    // This perfectly groups commutes together without heavy math!
-                    val startGrid = "${String.format(Locale.US, "%.2f", start.lat)},${String.format(Locale.US, "%.2f", start.lng)}"
-                    val endGrid = "${String.format(Locale.US, "%.2f", end.lat)},${String.format(Locale.US, "%.2f", end.lng)}"
+                    // Round to 2 decimal places ≈ 1.1km bucket
+                    val startGrid = "${String.format(Locale.US, "%.2f", start.lat)}," +
+                            "${String.format(Locale.US, "%.2f", start.lng)}"
+                    val endGrid   = "${String.format(Locale.US, "%.2f", end.lat)}," +
+                            "${String.format(Locale.US, "%.2f", end.lng)}"
 
-                    // Treat A->B and B->A as the same route
-                    val isReturn = routes.keys.contains("$endGrid to $startGrid")
-                    val routeKey = if (isReturn) "$endGrid to $startGrid" else "$startGrid to $endGrid"
+                    // Canonical key — alphabetically smaller string always goes first
+                    // This makes A→B and B→A resolve to the same bucket every time
+                    val routeKey = if (startGrid <= endGrid) {
+                        "$startGrid → $endGrid"
+                    } else {
+                        "$endGrid → $startGrid"
+                    }
 
                     routes.getOrPut(routeKey) { mutableListOf() }.add(session)
                 }
             } catch (e: Exception) {
-                // Ignore parse errors for analytics
+                // Ignore parse errors — analytics should never crash the app
             }
         }
 
-        val topRoute = routes.entries.filter { it.value.size > 1 }.maxByOrNull { it.value.size }
+        // Only surfaces routes ridden more than once
+        val topRoute = routes.entries
+            .filter { it.value.size > 1 }
+            .maxByOrNull { it.value.size }
+
         val topRouteLabel = if (topRoute != null) {
-            "Frequent Commute (${topRoute.value.size} trips)"
+            "Frequent Commute · ${topRoute.value.size} trips"
         } else {
-            "Exploring New Roads"
+            "Exploring New Roads 🗺️"
         }
 
         val topRouteDetail = if (topRoute != null) {
-            val avgSpd = topRoute.value.map { it.avgSpeedKmh }.average().toInt()
+            val avgSpd     = topRoute.value.map { it.avgSpeedKmh.toDouble() }.average().toInt()
             val avgTraffic = topRoute.value.map { it.trafficRatio }.average()
-            val trafficText = if (avgTraffic > 0.2) "heavy traffic" else "clear roads"
-            "You average $avgSpd km/h on this route with mostly $trafficText."
+            val trafficText = when {
+                avgTraffic > 0.3 -> "heavy traffic"
+                avgTraffic > 0.15 -> "moderate traffic"
+                else -> "clear roads"
+            }
+            val avgMileage = topRoute.value
+                .filter { it.distanceKm > 0 }
+                .map { it.distanceKm.toDouble() }
+                .average()
+                .let { if (it.isNaN()) null else it.toInt() }
+
+            buildString {
+                append("You average $avgSpd km/h on this route with $trafficText.")
+                if (avgMileage != null) append(" Typical distance: ${avgMileage} km.")
+            }
         } else {
             "Ride the same route multiple times to unlock commute analytics."
         }
 
-        return RidingProfile(finalScore, scoreTrend, label, bestTimeLabel, bestTimeReason, topRouteLabel, topRouteDetail)
+        // ── 4. Trophy Room ────────────────────────────────────────────────────
+        val topSpeedKmh   = sessions.maxOfOrNull { it.maxSpeedKmh }?.toInt() ?: 0
+        val longestTripKm = sessions.maxOfOrNull { it.distanceKm } ?: 0f
+
+        val totalMinutes      = sessions.sumOf { it.durationMinutes.toDouble() }
+        val saddleTimeHours   = (totalMinutes / 60.0).toInt()
+        val saddleTimeMinutes = (totalMinutes % 60.0).toInt()
+
+        return RidingProfile(
+            score            = finalScore,
+            scoreTrend       = scoreTrend,
+            label            = label,
+            bestTimeLabel    = bestTimeLabel,
+            bestTimeReason   = bestTimeReason,
+            topRouteLabel    = topRouteLabel,
+            topRouteDetail   = topRouteDetail,
+            topSpeedKmh      = topSpeedKmh,
+            longestTripKm    = longestTripKm,
+            saddleTimeHours  = saddleTimeHours,
+            saddleTimeMinutes = saddleTimeMinutes
+        )
     }
 }

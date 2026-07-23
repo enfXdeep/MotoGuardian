@@ -19,9 +19,11 @@ import com.example.motoguardian.core.database.entity.*
         MaintenanceHistory::class,
         Ride::class,
         PlannedRide::class,
-        RideSession::class
+        RideSession::class,
+        ProfileData::class,         // ← new
+        GearItem::class             // ← new
     ],
-    version = 16,                   // ← BUMPED to 16
+    version = 17,                   // ← BUMPED to 17
     exportSchema = false
 )
 @TypeConverters(Converters::class, MaintenanceConverters::class)
@@ -33,6 +35,7 @@ abstract class AppDatabase : RoomDatabase() {
     abstract fun rideDao(): RideDao
     abstract fun plannedRideDao(): PlannedRideDao
     abstract fun rideSessionDao(): RideSessionDao
+    abstract fun profileDao(): ProfileDao           // ← new
 
     companion object {
         @Volatile
@@ -52,10 +55,17 @@ abstract class AppDatabase : RoomDatabase() {
         val MIGRATION_13_14 = object : Migration(13, 14) { override fun migrate(db: SupportSQLiteDatabase) { db.execSQL("ALTER TABLE ride_sessions ADD COLUMN harsh_acceleration_count INTEGER NOT NULL DEFAULT 0") } }
         val MIGRATION_14_15 = object : Migration(14, 15) { override fun migrate(db: SupportSQLiteDatabase) { db.execSQL("ALTER TABLE ride_sessions ADD COLUMN distance_km REAL NOT NULL DEFAULT 0.0") } }
 
-        // ── NEW: MIGRATION 15 TO 16 ──────────────────────────────
         val MIGRATION_15_16 = object : Migration(15, 16) {
             override fun migrate(db: SupportSQLiteDatabase) {
                 db.execSQL("ALTER TABLE ride_sessions ADD COLUMN is_saved INTEGER NOT NULL DEFAULT 1")
+            }
+        }
+
+        // ── NEW: MIGRATION 16 TO 17 ──────────────────────────────
+        val MIGRATION_16_17 = object : Migration(16, 17) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("CREATE TABLE IF NOT EXISTS `profile_data` (`id` INTEGER NOT NULL, `riderName` TEXT NOT NULL, `riderLocation` TEXT NOT NULL, `bloodType` TEXT NOT NULL, `allergies` TEXT NOT NULL, `healthInsProvider` TEXT NOT NULL, `healthInsPolicy` TEXT NOT NULL, `bikePlate` TEXT NOT NULL, `bikeMakeModel` TEXT NOT NULL, `bikeNickname` TEXT NOT NULL, `bikeYear` TEXT NOT NULL, `engineCc` TEXT NOT NULL, `tankCapacity` TEXT NOT NULL, `bikeVin` TEXT NOT NULL, `bikeEngineNo` TEXT NOT NULL, `riderImageUri` TEXT, `bikeImageUri` TEXT, `ins1Company` TEXT NOT NULL, `ins1DocNum` TEXT NOT NULL, `ins1Expiry` INTEGER, `ins3Company` TEXT NOT NULL, `ins3DocNum` TEXT NOT NULL, `ins3Expiry` INTEGER, `pucDocNum` TEXT NOT NULL, `pucExpiry` INTEGER, `rcDocNum` TEXT NOT NULL, `rcExpiry` INTEGER, `licenseDocNum` TEXT NOT NULL, `licenseExpiry` INTEGER, PRIMARY KEY(`id`))")
+                db.execSQL("CREATE TABLE IF NOT EXISTS `gear_items` (`id` TEXT NOT NULL, `name` TEXT NOT NULL, `type` TEXT NOT NULL, `purchaseYear` TEXT NOT NULL, PRIMARY KEY(`id`))")
             }
         }
 
@@ -71,7 +81,7 @@ abstract class AppDatabase : RoomDatabase() {
                         MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9,
                         MIGRATION_9_10, MIGRATION_10_11, MIGRATION_11_12,
                         MIGRATION_12_13, MIGRATION_13_14, MIGRATION_14_15,
-                        MIGRATION_15_16 // ← Added new migration here
+                        MIGRATION_15_16, MIGRATION_16_17 // ← Added new migration here
                     )
                     .fallbackToDestructiveMigration()
                     .build()
